@@ -219,7 +219,11 @@ export default function App() {
   const [demoMode, setDemoMode] = useState(false)
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [authMode, setAuthMode] = useState<'login' | 'signup'>('login')
+  const [authMode, setAuthMode] = useState<'login' | 'signup' | 'reset'>('login')
+  // 再設定メールのリンクから戻ってきたとき（PASSWORD_RECOVERY）に表示する画面
+  const [recoveryMode, setRecoveryMode] = useState(false)
+  const [newPassword, setNewPassword] = useState('')
+  const [newPassword2, setNewPassword2] = useState('')
   const [loginMsg, setLoginMsg] = useState('')
   const [loginError, setLoginError] = useState(false)
   const [loginBusy, setLoginBusy] = useState(false)
@@ -257,7 +261,10 @@ export default function App() {
       if (uidv) await loadFor(uidv)
       setAuthReady(true)
     })
-    const { data: sub } = supabase.auth.onAuthStateChange((_e, session) => {
+    // 再設定リンク（#...type=recovery）で開かれた場合も拾う
+    if (window.location.hash.includes('type=recovery')) setRecoveryMode(true)
+    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'PASSWORD_RECOVERY') setRecoveryMode(true)
       const uidv = session?.user.id ?? null
       setUserId(uidv)
       // ログインした直後も、サーバーのデータを読み込む
@@ -337,7 +344,81 @@ export default function App() {
     }
   }
 
+  // パスワード再設定メールを送る
+  const submitReset = async () => {
+    if (!supabase || !email.trim() || loginBusy) return
+    setLoginBusy(true)
+    setLoginMsg('')
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+      redirectTo: window.location.origin,
+    })
+    setLoginBusy(false)
+    if (error) {
+      setLoginError(true)
+      setLoginMsg(authErrorJa(error.message))
+    } else {
+      setLoginError(false)
+      setLoginMsg(`${email.trim()} に再設定メールを送りました。メール内のリンクを開いて、新しいパスワードを設定してください。`)
+    }
+  }
+
+  // 再設定リンクから戻ってきた後の新しいパスワード設定
+  const submitNewPassword = async () => {
+    if (!supabase || loginBusy) return
+    if (newPassword.length < 6) {
+      setLoginError(true)
+      setLoginMsg('パスワードは6文字以上にしてください。')
+      return
+    }
+    if (newPassword !== newPassword2) {
+      setLoginError(true)
+      setLoginMsg('パスワードが一致しません。もう一度入力してください。')
+      return
+    }
+    setLoginBusy(true)
+    setLoginMsg('')
+    const { error } = await supabase.auth.updateUser({ password: newPassword })
+    setLoginBusy(false)
+    if (error) {
+      setLoginError(true)
+      setLoginMsg(authErrorJa(error.message))
+    } else {
+      setRecoveryMode(false)
+      setNewPassword('')
+      setNewPassword2('')
+      // URLに残った再設定用ハッシュを消す
+      window.history.replaceState(null, '', window.location.pathname + window.location.search)
+      setToast({ msg: 'パスワードを再設定しました' })
+    }
+  }
+
   if (!authReady) return <div className="center-page">読み込んでいます…</div>
+
+  // パスワード再設定（メールのリンクから戻ってきたとき）
+  if (supabaseConfigured && recoveryMode) {
+    return (
+      <div className="center-page">
+        <h1>フレーバーログ・在庫管理</h1>
+        <p>新しいパスワード（6文字以上）を設定してください。</p>
+        <PasswordField
+          value={newPassword} onChange={setNewPassword}
+          autoComplete="new-password"
+          placeholder="新しいパスワード（6文字以上）"
+        />
+        <PasswordField
+          value={newPassword2} onChange={setNewPassword2}
+          autoComplete="new-password"
+          placeholder="新しいパスワード（確認）"
+          onEnter={() => void submitNewPassword()}
+        />
+        <button className="primary-btn" onClick={() => void submitNewPassword()}
+          disabled={newPassword.length < 6 || !newPassword2 || loginBusy}>
+          {loginBusy ? '処理中…' : 'パスワードを設定する'}
+        </button>
+        {loginMsg && <p className={loginError ? 'login-error' : undefined}>{loginMsg}</p>}
+      </div>
+    )
+  }
 
   // Supabase未設定: 案内 + デモ
   if (!supabaseConfigured && !demoMode && state.flavors.length === 0) {
@@ -365,25 +446,48 @@ export default function App() {
         </div>
         <p>{authMode === 'login'
           ? 'メールアドレスとパスワードでログインしてください。'
-          : 'メールアドレスとパスワード（6文字以上）を決めて登録してください。'}</p>
+          : authMode === 'signup'
+            ? 'メールアドレスとパスワード（6文字以上）を決めて登録してください。'
+            : '登録したメールアドレスを入力してください。再設定用のリンクを送ります。'}</p>
         <input
           className="text-input" type="email" inputMode="email" autoComplete="email"
           placeholder="you@example.com"
           value={email}
           onChange={(e) => setEmail(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Enter') void submitAuth() }}
+          onKeyDown={(e) => { if (e.key === 'Enter') void (authMode === 'reset' ? submitReset() : submitAuth()) }}
         />
-        <PasswordField
-          value={password} onChange={setPassword}
-          autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
-          placeholder="パスワード（6文字以上）"
-          onEnter={() => void submitAuth()}
-        />
-        <button className="primary-btn" onClick={() => void submitAuth()}
-          disabled={!email.trim() || password.length < 6 || loginBusy}>
-          {loginBusy ? '処理中…' : authMode === 'login' ? 'ログイン' : '登録する'}
-        </button>
+        {authMode !== 'reset' && (
+          <PasswordField
+            value={password} onChange={setPassword}
+            autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
+            placeholder="パスワード（6文字以上）"
+            onEnter={() => void submitAuth()}
+          />
+        )}
+        {authMode === 'reset' ? (
+          <button className="primary-btn" onClick={() => void submitReset()}
+            disabled={!email.trim() || loginBusy}>
+            {loginBusy ? '処理中…' : '再設定メールを送る'}
+          </button>
+        ) : (
+          <button className="primary-btn" onClick={() => void submitAuth()}
+            disabled={!email.trim() || password.length < 6 || loginBusy}>
+            {loginBusy ? '処理中…' : authMode === 'login' ? 'ログイン' : '登録する'}
+          </button>
+        )}
         {loginMsg && <p className={loginError ? 'login-error' : undefined}>{loginMsg}</p>}
+        {authMode === 'login' && (
+          <button className="ghost-btn"
+            onClick={() => { setAuthMode('reset'); setLoginMsg('') }}>
+            パスワードを忘れた方
+          </button>
+        )}
+        {authMode === 'reset' && (
+          <button className="ghost-btn"
+            onClick={() => { setAuthMode('login'); setLoginMsg('') }}>
+            ログインに戻る
+          </button>
+        )}
         <p className="muted">以前メールリンクで使っていた方は、ログイン中のブラウザで設定タブからパスワードを設定してください。</p>
         <button className="ghost-btn" onClick={startDemo}>ログインせずデモで試す</button>
       </div>
