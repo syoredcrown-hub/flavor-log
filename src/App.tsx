@@ -5,7 +5,7 @@ import {
 } from './types'
 import { brandAbbr, brandColor, loadCatalog, type CatalogEntry } from './catalog'
 import { BOWL_MAKERS, bowlLabel } from './bowls'
-import { brandSearchRank, flavorSearchRank, matchesFlavorQuery } from './search'
+import { brandSearchRank, flavorSearchRank, matchesFlavorQuery, normalizeSearch } from './search'
 import { demoState } from './demo'
 import {
   fetchStatsEvents, insertStatsEvents, loadRemoteState, saveRemoteState,
@@ -752,17 +752,59 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
 
 // 1行「ブランド, フレーバー名」を複数行まとめて登録する。
 // 同じ行が複数あれば、その数だけ開封中容器を持つ1フレーバーになる。
-// 残量は0g（あとで本人が直す）、葉はブロンド初期値。
+// 残量は0g（あとで本人が直す）。
 // 3つ目に「未開封50g」と書くと未開封容器を1個追加する（同じ行の数だけ箱が増える）。
 // 登録済みフレーバーへの未開封指定はスキップせず、既存に箱を追加する。
+// カタログと照合し、一致すれば正式表記と葉の種類にそろえる。
+// 日本語入力（アルファーヘル, ミント / ファーヘル, ダブアポ）でも照合できる。
+const BULK_AI_PROMPT = '添付した写真は自宅シーシャのフレーバーです。写真に写っているフレーバーをすべて読み取って、次の形式で1行に1つずつ出力してください。開封済み: ブランド名, フレーバー名 ／ 未開封: ブランド名, フレーバー名, 未開封50g。ブランド名とフレーバー名は英語表記。同じフレーバーが2つある場合は同じ行を2回。未開封は内容量が分かる場合その数字、分からなければ未開封50g。読み取れないものは最後にまとめる。説明文は付けず、リストだけをコードブロックで出力してください。'
+
+// カタログ照合: ブランド・フレーバー双方の一致の強さで最良の候補を選ぶ。
+// 大文字小文字・空白・記号のゆらぎは normalizeSearch で吸収し、
+// 日本語は search.ts の読み・通称辞書（flavorSearchRank / brandSearchRank）で当てる。
+function matchCatalog(catalog: CatalogEntry[], brand: string, name: string): CatalogEntry | null {
+  let best: CatalogEntry | null = null
+  let bestScore = Infinity
+  for (const entry of catalog) {
+    const brandRank = brandSearchRank(brand, entry.brand)
+    if (brandRank > 3) continue
+    const flavorRank = flavorSearchRank(name, entry.brand, entry.name)
+    if (flavorRank > 4) continue
+    // 同点なら名前が短い方（Mint 入力で Lemon Mint より Mint を優先する等）
+    const score = brandRank * 10 + flavorRank + entry.name.length / 1000
+    if (score < bestScore) { bestScore = score; best = entry }
+  }
+  return best
+}
+
 function BulkRegisterSheet({ state, update, onClose }: {
   state: AppState; update: Update; onClose: () => void
 }) {
   const [text, setText] = useState('')
+  const [catalog, setCatalog] = useState<CatalogEntry[] | null>(null)
+  const [copied, setCopied] = useState(false)
+
+  useEffect(() => { loadCatalog().then(({ entries }) => setCatalog(entries)) }, [])
+
+  const copyPrompt = async () => {
+    try {
+      await navigator.clipboard.writeText(BULK_AI_PROMPT)
+    } catch {
+      const ta = document.createElement('textarea')
+      ta.value = BULK_AI_PROMPT
+      document.body.appendChild(ta)
+      ta.select()
+      document.execCommand('copy')
+      ta.remove()
+    }
+    setCopied(true)
+    setTimeout(() => setCopied(false), 2500)
+  }
 
   const parsed = useMemo(() => {
     const groups = new Map<string, {
-      brand: string; name: string; openedCount: number; unopened: number[]
+      brand: string; name: string; leaf: Leaf; matched: boolean
+      source: string; openedCount: number; unopened: number[]
     }>()
     let invalid = 0
     for (const line of text.split(/\r?\n/)) {
@@ -781,14 +823,21 @@ function BulkRegisterSheet({ state, update, onClose }: {
       if (!brand || !name || (unopenedGrams !== null && !(unopenedGrams > 0))) {
         invalid++; continue
       }
-      const key = `${brand.toLowerCase()}\n${name.toLowerCase()}`
-      const ex = groups.get(key) ?? { brand, name, openedCount: 0, unopened: [] }
+      const hit = catalog ? matchCatalog(catalog, brand, name) : null
+      const resolvedBrand = hit?.brand ?? brand
+      const resolvedName = hit?.name ?? name
+      const key = `${normalizeSearch(resolvedBrand)}\n${normalizeSearch(resolvedName)}`
+      const ex = groups.get(key) ?? {
+        brand: resolvedBrand, name: resolvedName,
+        leaf: hit?.leaf ?? ('blonde' as Leaf), matched: !!hit,
+        source: `${brand}, ${name}`, openedCount: 0, unopened: [],
+      }
       if (unopenedGrams !== null) ex.unopened.push(unopenedGrams)
       else ex.openedCount++
       groups.set(key, ex)
     }
     const existing = new Map(state.flavors.map(
-      (f) => [`${f.brand.trim().toLowerCase()}\n${f.name.trim().toLowerCase()}`, f.id]))
+      (f) => [`${normalizeSearch(f.brand)}\n${normalizeSearch(f.name)}`, f.id]))
     const items = [...groups.entries()].map(([key, v]) => ({
       ...v, key, existingId: existing.get(key) ?? null,
     }))
@@ -797,8 +846,9 @@ function BulkRegisterSheet({ state, update, onClose }: {
     // 登録済みで未開封指定のない行（開封中として書かれた分）はスキップ
     const skipCount = items.filter((i) => i.existingId && i.openedCount > 0).length
     const unopenedBoxes = items.reduce((s, i) => s + i.unopened.length, 0)
-    return { items, fresh, additions, skipCount, unopenedBoxes, invalid }
-  }, [text, state.flavors])
+    const matchedCount = items.filter((i) => i.matched).length
+    return { items, fresh, additions, skipCount, unopenedBoxes, invalid, matchedCount }
+  }, [text, state.flavors, catalog])
 
   const save = () => {
     const { fresh, additions, skipCount, unopenedBoxes, invalid } = parsed
@@ -830,7 +880,7 @@ function BulkRegisterSheet({ state, update, onClose }: {
         id: uid(),
         brand: i.brand,
         name: i.name,
-        leaf: 'blonde' as Leaf,
+        leaf: i.leaf,
         containers: [
           ...Array.from({ length: i.openedCount }, () => ({
             id: uid(), gramsEach: 50, remaining: 0, opened: true,
@@ -856,7 +906,11 @@ function BulkRegisterSheet({ state, update, onClose }: {
         残量は0gで登録されるので、あとで直してください。
         未開封の箱は「ブランド, フレーバー名, 未開封50g」と書くと、
         登録済みのフレーバーにも箱を追加できます。
+        カタログと照合して表記と葉の種類をそろえます（日本語入力でも可）。
       </p>
+      <button className="chip" onClick={copyPrompt}>
+        {copied ? 'コピーしました' : 'AIに写真を読ませるプロンプトをコピー'}
+      </button>
       <textarea
         className="text-input bulk-textarea"
         rows={10}
@@ -865,9 +919,31 @@ function BulkRegisterSheet({ state, update, onClose }: {
         onChange={(e) => setText(e.target.value)}
         autoFocus
       />
+      {text.trim() && !catalog && <p className="muted">カタログと照合中…</p>}
+      {text.trim() && catalog && parsed.items.length > 0 && (
+        <ul className="bulk-preview">
+          {parsed.items.map((i) => (
+            <li key={i.key}>
+              <span className={i.matched ? 'badge' : 'badge bulk-unmatched'}>
+                {i.matched ? 'カタログ一致' : '一致なし'}
+              </span>
+              <span className="bulk-preview-name">
+                {i.brand}, {i.name}
+                {i.matched && `（${i.leaf === 'dark' ? 'ダーク' : 'ブロンド'}）`}
+                {i.source !== `${i.brand}, ${i.name}` && (
+                  <span className="muted"> ← {i.source}</span>
+                )}
+                {!i.matched && <span className="muted">（そのまま登録）</span>}
+                {i.existingId && <span className="muted">（登録済み）</span>}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
       {text.trim() && (
         <p className="muted">
           新規{parsed.fresh.length}件を登録します
+          {catalog && `（カタログ一致${parsed.matchedCount}件）`}
           {parsed.unopenedBoxes > 0 && `（未開封${parsed.unopenedBoxes}箱を追加）`}
           {parsed.skipCount > 0 && `（登録済み${parsed.skipCount}件はスキップ）`}
           {parsed.invalid > 0 && `（読み取れない${parsed.invalid}行はスキップ）`}
