@@ -113,13 +113,15 @@ export const CATALOG_SNAPSHOT: CatalogEntry[] = [
     .map((name): CatalogEntry => ({ brand: 'ELEMENT', name, leaf: 'dark', sizes: S(40, 200) })),
 ]
 
-// 認可たばこデータベース（https://flavor-authorization.y8a.jp/）の
-// 全件台帳を同梱した public/catalog.json（2026-12-24取得、81ブランド・
-// 3,633フレーバー）。登録フォームを開いたときだけ遅延読み込みし、
-// 読めなかった場合は上のスナップショットにフォールバックする。
-// 形式: { brands: [[ブランド, [[フレーバー名, [[内容量g, 認可価格円], ...]], ...]], ...] }
+// shishadex（https://shishadex.com/database/）の認可済み銘柄を同梱した
+// public/catalog.json（2026-12-24取得、73ブランド・3,228フレーバー）。
+// 登録フォームを開いたときだけ遅延読み込みし、読めなかった場合は
+// 上のスナップショットにフォールバックする。
+// 形式: { brands: [[ブランド, [[フレーバー名, [[内容量g, 認可価格円], ...], 葉種], ...]], ...] }
+// 葉種は 'b'=ブロンド / 'd'=ダーク / ''=不明。内容量・認可価格は
+// 認可たばこデータベースの台帳と突き合わせて補完した（一致しない銘柄は空）。
 
-// 葉の種類は台帳にないため、ダークリーフ系ブランドで推定する（登録時に変更可）。
+// 葉種が不明な銘柄は、ダークリーフ系ブランドで推定する（登録時に変更可）。
 const DARK_BRANDS = new Set([
   'DARKSIDE', 'MUST HAVE', 'MUSTHAVE', 'TANGIERS', 'ELEMENT',
   'BLACK BURN', 'BONCHE', 'DEUS', 'DOGMA', 'DOOBACCO', 'KRAKEN',
@@ -127,7 +129,7 @@ const DARK_BRANDS = new Set([
   'TOMBACCO BLACKLINE', 'STARBUZZ VINTAGE',
 ])
 
-type RawCatalog = { brands: [string, [string, [number, number][]][]][] }
+type RawCatalog = { brands: [string, [string, [number, number][], string?][]][] }
 
 let catalogPromise: Promise<{ entries: CatalogEntry[]; live: boolean }> | null = null
 
@@ -140,10 +142,11 @@ export function loadCatalog(): Promise<{ entries: CatalogEntry[]; live: boolean 
         const data = (await res.json()) as RawCatalog
         const entries: CatalogEntry[] = []
         for (const [brand, flavors] of data.brands) {
-          const leaf: Leaf = DARK_BRANDS.has(brand.trim().toUpperCase()) ? 'dark' : 'blonde'
-          for (const [name, sizes] of flavors) {
+          const fallbackLeaf: Leaf = DARK_BRANDS.has(brand.trim().toUpperCase()) ? 'dark' : 'blonde'
+          for (const [name, sizes, leafCode] of flavors) {
             entries.push({
-              brand, name, leaf,
+              brand, name,
+              leaf: leafCode === 'd' ? 'dark' : leafCode === 'b' ? 'blonde' : fallbackLeaf,
               sizes: sizes.map(([grams, price]) => ({ grams, price })),
             })
           }
