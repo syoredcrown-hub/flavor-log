@@ -339,7 +339,7 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
 }
 
 /* リスト表示 */
-.flavor-list, .session-list, .plan-list, .preset-list, .picker-list, .history-list, .unopened-list {
+.flavor-list, .session-list, .plan-list, .preset-list, .history-list, .unopened-list {
   list-style: none; margin: 0; padding: 0;
 }
 .flavor-row, .plan-row {
@@ -390,19 +390,39 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
   display: flex; align-items: flex-end; justify-content: center;
 }
 .sheet {
-  background: var(--bg); width: 100%; max-width: 640px; max-height: 92dvh; overflow-y: auto;
+  background: var(--bg); width: 100%; max-width: 640px;
+  /* キーボード表示時は backdrop が見えている範囲に縮むので、その中に収める */
+  max-height: min(92dvh, 100%); overflow-y: auto;
+  -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
   border-radius: 24px 24px 0 0; padding: 20px 20px 32px;
 }
+.sheet:has(.form-actions) { padding-bottom: 0; }
 .sheet-head { display: flex; justify-content: space-between; align-items: center; }
 .sheet-head h2 { margin: 0; font-size: 22px; }
-.picker-field {
-  width: 100%; text-align: left; padding: 14px; border: 1.5px dashed var(--accent);
-  border-radius: 14px; background: var(--surface); color: var(--ink); font-weight: 600;
+
+/* 入力欄の下に出る候補（キーボードが出ても見える高さに収めてスクロール） */
+.suggest-list {
+  list-style: none; margin: 8px 0 4px; padding: 4px;
+  max-height: min(36dvh, 264px); overflow-y: auto;
+  -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
+  background: var(--surface); border: 1.5px solid var(--line); border-radius: 16px;
+  box-shadow: 0 8px 24px rgba(20, 70, 70, 0.08);
 }
-.picker-list li button {
-  width: 100%; text-align: left; padding: 13px 8px; background: none; border: none;
-  border-bottom: 1px solid var(--line); color: var(--ink); font-size: 17px;
+.suggest-list li button {
+  width: 100%; min-height: 48px; text-align: left; padding: 12px 10px;
+  background: none; border: none; border-radius: 12px;
+  color: var(--ink); font-size: 17px;
 }
+.suggest-list li button:active { background: var(--accent-soft); }
+.suggest-note { margin: 8px 2px 0; }
+
+/* 保存ボタンはフォーム下部に固定し、キーボードやスクロールで隠れないようにする */
+.form-actions {
+  position: sticky; bottom: 0; z-index: 5;
+  margin-top: 8px; padding: 10px 0 calc(14px + env(safe-area-inset-bottom));
+  background: linear-gradient(180deg, rgba(246, 249, 250, 0), var(--bg) 32%);
+}
+.form-actions .primary-btn { margin: 0; }
 .unopened-list li, .unopened-row, .preset-list li {
   display: flex; justify-content: space-between; align-items: center;
   padding: 10px 2px; border-bottom: 1px solid var(--line);

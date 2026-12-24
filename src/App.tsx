@@ -124,8 +124,27 @@ function EmptyCard({ title, text, actionLabel, onAction }: {
 }
 
 function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+  // スマホでキーボードが出ても、シートがキーボードの上に収まるように
+  // visualViewport（実際に見えている範囲）に合わせて高さを調整する。
+  const [viewport, setViewport] = useState<{ height: number; offsetTop: number } | null>(null)
+  useEffect(() => {
+    const vv = window.visualViewport
+    if (!vv) return
+    const update = () => setViewport({ height: vv.height, offsetTop: vv.offsetTop })
+    update()
+    vv.addEventListener('resize', update)
+    vv.addEventListener('scroll', update)
+    return () => {
+      vv.removeEventListener('resize', update)
+      vv.removeEventListener('scroll', update)
+    }
+  }, [])
   return (
-    <div className="sheet-backdrop" onClick={onClose}>
+    <div
+      className="sheet-backdrop"
+      onClick={onClose}
+      style={viewport ? { height: viewport.height, transform: `translateY(${viewport.offsetTop}px)` } : undefined}
+    >
       <div className="sheet" onClick={(e) => e.stopPropagation()}>
         <div className="sheet-head">
           <h2>{title}</h2>
@@ -874,17 +893,78 @@ function FlavorForm({ title, initial, onClose, onSave }: {
   const [leaf, setLeaf] = useState<Leaf>(initial?.leaf ?? 'blonde')
   const [remaining, setRemaining] = useState(
     initial ? String(openedRemaining(initial)) : '')
-  const [picker, setPicker] = useState<'brand' | 'flavor' | null>(null)
-  const [pickerQuery, setPickerQuery] = useState('')
+  // 候補は別シートではなく、入力欄のすぐ下に出す（キーボードに隠れにくい）。
+  const [focusedField, setFocusedField] = useState<'brand' | 'flavor' | null>(null)
+  const blurTimer = useRef<number | undefined>(undefined)
+  const flavorInputRef = useRef<HTMLInputElement>(null)
   const [unopened, setUnopened] = useState<{ gramsEach: number; count: number }[]>(
     initial ? unopenedSummary(initial) : [])
   const [freeSize, setFreeSize] = useState('')
 
   useEffect(() => { loadCatalog().then(({ entries }) => setCatalog(entries)) }, [])
+  useEffect(() => () => window.clearTimeout(blurTimer.current), [])
 
+  const norm = (s: string) => s.toLowerCase().replace(/[\s\-_]/g, '')
   const brands = useMemo(() => [...new Set(catalog.map((c) => c.brand))].sort(), [catalog])
-  const selected = catalog.find((c) => c.brand === brand && c.name === name)
+  const brandSuggestions = useMemo(() => {
+    const q = norm(brand)
+    const list = q ? brands.filter((b) => norm(b).includes(q)) : brands
+    // 入力と完全一致する候補だけなら、もう確定済みなので出さない
+    if (list.length === 1 && norm(list[0]) === q) return []
+    return list.slice(0, 30)
+  }, [brands, brand])
+  const flavorSuggestions = useMemo(() => {
+    const q = norm(name)
+    const brandKey = norm(brand)
+    const matched = catalog.filter((c) =>
+      !q || norm(c.name).includes(q) || norm(`${c.brand}${c.name}`).includes(q))
+    // 選んだブランドのフレーバーを先に並べる
+    const sorted = [...matched].sort((a, b) => {
+      const aBrand = brandKey && norm(a.brand) === brandKey ? 0 : 1
+      const bBrand = brandKey && norm(b.brand) === brandKey ? 0 : 1
+      if (aBrand !== bBrand) return aBrand - bBrand
+      const aHead = q && norm(a.name).startsWith(q) ? 0 : 1
+      const bHead = q && norm(b.name).startsWith(q) ? 0 : 1
+      if (aHead !== bHead) return aHead - bHead
+      return a.brand.localeCompare(b.brand) || a.name.localeCompare(b.name)
+    })
+    // ブランド未選択・未入力のときは全件出さず、入力を促す
+    if (!q && !brandKey) return []
+    if (sorted.length === 1 && norm(sorted[0].name) === q && norm(sorted[0].brand) === brandKey) return []
+    return sorted.slice(0, 50)
+  }, [catalog, brand, name])
+  const selected = catalog.find((c) => norm(c.brand) === norm(brand) && norm(c.name) === norm(name))
   const sizeChips = selected?.sizes ?? []
+
+  const openSuggestions = (field: 'brand' | 'flavor', el: HTMLInputElement) => {
+    window.clearTimeout(blurTimer.current)
+    setFocusedField(field)
+    // キーボードが出たあとでも入力欄と候補が見える位置へ寄せる
+    window.setTimeout(() => el.scrollIntoView({ block: 'center', behavior: 'smooth' }), 250)
+  }
+  // 候補タップで blur が先に来ても候補が消えないよう、少し遅らせて閉じる
+  const closeSuggestionsSoon = () => {
+    window.clearTimeout(blurTimer.current)
+    blurTimer.current = window.setTimeout(() => setFocusedField(null), 200)
+  }
+  const chooseBrand = (b: string) => {
+    window.clearTimeout(blurTimer.current)
+    setBrand(b)
+    // 別ブランドのフレーバー名が残っていたら消して、選び直しやすくする
+    if (name && !catalog.some((c) => norm(c.brand) === norm(b) && norm(c.name) === norm(name))) {
+      setName('')
+    }
+    setFocusedField('flavor')
+    window.setTimeout(() => flavorInputRef.current?.focus(), 50)
+  }
+  const chooseFlavor = (c: CatalogEntry) => {
+    window.clearTimeout(blurTimer.current)
+    setBrand(c.brand)
+    setName(c.name)
+    setLeaf(c.leaf)
+    setFocusedField(null)
+    flavorInputRef.current?.blur()
+  }
 
   const addUnopened = (grams: number) => {
     if (!(grams > 0)) return
@@ -912,18 +992,62 @@ function FlavorForm({ title, initial, onClose, onSave }: {
 
   return (
     <Sheet title={title} onClose={onClose}>
-      <label className="field-label">ブランド</label>
-      <button className="picker-field" onClick={() => { setPicker('brand'); setPickerQuery('') }}>
-        {brand || 'タップしてブランドを選ぶ'}
-      </button>
-      <label className="field-label">フレーバー</label>
-      <button className="picker-field" onClick={() => { setPicker('flavor'); setPickerQuery('') }}>
-        {name || 'タップしてフレーバーを選ぶ'}
-      </button>
-      <div className="row-gap">
-        <input className="text-input grow" placeholder="ブランド手入力" value={brand} onChange={(e) => setBrand(e.target.value)} />
-        <input className="text-input grow" placeholder="フレーバー手入力" value={name} onChange={(e) => setName(e.target.value)} />
-      </div>
+      <label className="field-label" htmlFor="flavor-brand">ブランド</label>
+      <input
+        id="flavor-brand"
+        className="text-input"
+        placeholder="ブランド名を入力（候補が出ます）"
+        value={brand}
+        autoComplete="off" autoCorrect="off" autoCapitalize="characters" spellCheck={false}
+        enterKeyHint="next"
+        onChange={(e) => setBrand(e.target.value)}
+        onFocus={(e) => openSuggestions('brand', e.currentTarget)}
+        onBlur={closeSuggestionsSoon}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') { e.preventDefault(); flavorInputRef.current?.focus() }
+        }}
+      />
+      {focusedField === 'brand' && brandSuggestions.length > 0 && (
+        <ul className="suggest-list">
+          {brandSuggestions.map((b) => (
+            <li key={b}>
+              <button type="button" onClick={() => chooseBrand(b)}>
+                <span className="dot" style={{ background: brandColor(b) }} />{b}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <label className="field-label" htmlFor="flavor-name">フレーバー</label>
+      <input
+        id="flavor-name"
+        ref={flavorInputRef}
+        className="text-input"
+        placeholder="フレーバー名を入力（候補が出ます）"
+        value={name}
+        autoComplete="off" autoCorrect="off" autoCapitalize="words" spellCheck={false}
+        enterKeyHint="done"
+        onChange={(e) => setName(e.target.value)}
+        onFocus={(e) => openSuggestions('flavor', e.currentTarget)}
+        onBlur={closeSuggestionsSoon}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur() }
+        }}
+      />
+      {focusedField === 'flavor' && flavorSuggestions.length > 0 && (
+        <ul className="suggest-list">
+          {flavorSuggestions.map((c) => (
+            <li key={`${c.brand}-${c.name}`}>
+              <button type="button" onClick={() => chooseFlavor(c)}>
+                <span className="dot" style={{ background: brandColor(c.brand) }} />
+                {c.name}<small className="muted"> {c.brand}</small>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="muted suggest-note">候補にない名前は、そのまま手入力で保存できます。</p>
 
       <label className="field-label">葉の種類</label>
       <div className="seg">
@@ -966,39 +1090,9 @@ function FlavorForm({ title, initial, onClose, onSave }: {
         </ul>
       )}
 
-      <button className="primary-btn" onClick={save} disabled={!brand.trim() || !name.trim()}>保存</button>
-
-      {picker && (
-        <Sheet title={picker === 'brand' ? 'ブランドを選ぶ' : 'フレーバーを選ぶ'} onClose={() => setPicker(null)}>
-          <input className="text-input" placeholder="検索" value={pickerQuery} onChange={(e) => setPickerQuery(e.target.value)} autoFocus />
-          <ul className="picker-list">
-            {picker === 'brand'
-              ? brands.filter((b) => b.toLowerCase().includes(pickerQuery.toLowerCase())).map((b) => (
-                  <li key={b}>
-                    <button onClick={() => {
-                      setBrand(b); setName(''); setPicker('flavor'); setPickerQuery('')
-                    }}>
-                      <span className="dot" style={{ background: brandColor(b) }} />{b}
-                    </button>
-                  </li>
-                ))
-              : catalog
-                  .filter((c) => (!brand || c.brand === brand || pickerQuery) &&
-                    `${c.brand} ${c.name}`.toLowerCase().includes(pickerQuery.toLowerCase()))
-                  .slice(0, 200)
-                  .map((c) => (
-                    <li key={`${c.brand}-${c.name}`}>
-                      <button onClick={() => {
-                        setBrand(c.brand); setName(c.name); setLeaf(c.leaf); setPicker(null)
-                      }}>
-                        <span className="dot" style={{ background: brandColor(c.brand) }} />
-                        {c.name}<small className="muted"> {c.brand}</small>
-                      </button>
-                    </li>
-                  ))}
-          </ul>
-        </Sheet>
-      )}
+      <div className="form-actions">
+        <button className="primary-btn" onClick={save} disabled={!brand.trim() || !name.trim()}>保存</button>
+      </div>
     </Sheet>
   )
 }
