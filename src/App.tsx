@@ -1011,6 +1011,10 @@ function RecordTab({ state, update, sort, setSort }: {
         </>
       )}
 
+      <button className="primary-btn" onClick={() => { setCreating(null); setEditing(null); setShowForm(true) }}>
+        ＋ 新しい記録をつける
+      </button>
+
       <div className="toolbar">
         <input className="text-input grow" placeholder="記録を検索" value={query} onChange={(e) => setQuery(e.target.value)} />
         <select className="select" value={sort} onChange={(e) => setSort(e.target.value as SessionSort)}>
@@ -1019,13 +1023,14 @@ function RecordTab({ state, update, sort, setSort }: {
           <option value="starAsc">星が低い順</option>
           <option value="old">古い順</option>
         </select>
-        <button className="primary-btn small" onClick={() => { setCreating(null); setEditing(null); setShowForm(true) }}>＋ 記録</button>
       </div>
 
       {sessions.length === 0 && (
         <EmptyCard
           title="まだ記録がありません"
           text="吸ったミックスを記録すると、配合・ヒートマネジメント・ハガルを星評価と一緒に残せます。次に作るときは「もう一度」で再現できます。"
+          actionLabel="＋ 記録をつける"
+          onAction={() => { setCreating(null); setEditing(null); setShowForm(true) }}
         />
       )}
       <ul className="session-list">
