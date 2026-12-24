@@ -1,0 +1,1314 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { AppState, Flavor, Leaf, Preset, PurchasePlan, Session } from './types'
+import {
+  emptyState, isLowStock, openedRemaining, round1, uid, unopenedBoxes, unopenedSummary,
+} from './types'
+import { brandAbbr, brandColor, loadCatalog, type CatalogEntry } from './catalog'
+import { demoState } from './demo'
+import { loadRemoteState, saveRemoteState, supabase, supabaseConfigured } from './supabase'
+
+type Tab = 'stock' | 'record' | 'shopping' | 'settings'
+type StockView = 'list' | 'shelf'
+type StockSort = 'brand' | 'remaining' | 'recent' | 'manual'
+type SessionSort = 'new' | 'starDesc' | 'starAsc' | 'old'
+
+const LS_KEY = 'flavor-log-state-v1'
+const LS_PREF = 'flavor-log-prefs-v1'
+
+function loadLocal(): AppState | null {
+  try {
+    const raw = localStorage.getItem(LS_KEY)
+    return raw ? (JSON.parse(raw) as AppState) : null
+  } catch { return null }
+}
+
+// 開封中容器から grams を引く（不足分は引けないので呼び出し側で確認）
+function deductFrom(f: Flavor, grams: number): Flavor {
+  let left = grams
+  const containers = f.containers.map((c) => {
+    if (!c.opened || left <= 0) return c
+    const take = Math.min(c.remaining, left)
+    left = round1(left - take)
+    return { ...c, remaining: round1(c.remaining - take) }
+  })
+  return { ...f, containers, updatedAt: Date.now() }
+}
+
+function restoreTo(f: Flavor, grams: number): Flavor {
+  const idx = f.containers.findIndex((c) => c.opened)
+  if (idx === -1) {
+    return {
+      ...f, updatedAt: Date.now(),
+      containers: [...f.containers, { id: uid(), gramsEach: Math.max(grams, 50), remaining: grams, opened: true }],
+    }
+  }
+  const containers = f.containers.map((c, i) =>
+    i === idx ? { ...c, remaining: round1(c.remaining + grams) } : c)
+  return { ...f, containers, updatedAt: Date.now() }
+}
+
+function Tupper({ flavor, capacity, low }: { flavor: Flavor; capacity: number; low: boolean }) {
+  const remaining = openedRemaining(flavor)
+  const ratio = Math.max(0, Math.min(1, remaining / Math.max(capacity, 1)))
+  const lid = brandColor(flavor.brand)
+  const unopened = unopenedBoxes(flavor).length
+  return (
+    <div className="tupper">
+      <div className="tupper-lid" style={{ background: `linear-gradient(180deg, ${lid} 0%, ${lid} 55%, rgba(0,0,0,.28) 130%)` }}>
+        <span className="tupper-abbr">{brandAbbr(flavor.brand)}</span>
+      </div>
+      <div className="tupper-body">
+        <div
+          className={`tupper-fill ${flavor.leaf}`}
+          style={{ height: `calc((100% - 6px) * ${ratio})` }}
+        />
+        <div className="tupper-gloss" />
+        <div className="tupper-label">
+          <div className="tupper-name">{flavor.name}</div>
+          <div className="tupper-grams">{remaining}<span>g</span></div>
+        </div>
+        {unopened > 0 && <div className="tupper-badge">未開封{unopened}</div>}
+        {low && <div className="tupper-low">残り少</div>}
+      </div>
+    </div>
+  )
+}
+
+function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+  return (
+    <div className="sheet-backdrop" onClick={onClose}>
+      <div className="sheet" onClick={(e) => e.stopPropagation()}>
+        <div className="sheet-head">
+          <h2>{title}</h2>
+          <button className="icon-btn" onClick={onClose} aria-label="閉じる">✕</button>
+        </div>
+        {children}
+      </div>
+    </div>
+  )
+}
+
+function Stars({ value, onChange }: { value: number; onChange?: (n: number) => void }) {
+  return (
+    <div className="stars">
+      {[1, 2, 3, 4, 5].map((n) => (
+        <button
+          key={n} type="button" disabled={!onChange}
+          className={n <= value ? 'star on' : 'star'}
+          onClick={() => onChange?.(value === n ? 0 : n)}
+          aria-label={`星${n}`}
+        >★</button>
+      ))}
+    </div>
+  )
+}
+
+export default function App() {
+  const [state, setState] = useState<AppState>(() => loadLocal() ?? emptyState())
+  const [tab, setTab] = useState<Tab>('stock')
+  const [detailId, setDetailId] = useState<string | null>(null)
+  const [toast, setToast] = useState<{ msg: string; undo?: () => void } | null>(null)
+  const [userId, setUserId] = useState<string | null>(null)
+  const [authReady, setAuthReady] = useState(!supabaseConfigured)
+  const [demoMode, setDemoMode] = useState(false)
+  const [email, setEmail] = useState('')
+  const [loginMsg, setLoginMsg] = useState('')
+  const saveTimer = useRef<number | undefined>(undefined)
+  const stateRef = useRef(state)
+  stateRef.current = state
+
+  const prefs = useMemo(() => {
+    try { return JSON.parse(localStorage.getItem(LS_PREF) ?? '{}') } catch { return {} }
+  }, [])
+  const [stockView, setStockView] = useState<StockView>(prefs.stockView ?? 'shelf')
+  const [stockSort, setStockSort] = useState<StockSort>(prefs.stockSort ?? 'brand')
+  const [sessionSort, setSessionSort] = useState<SessionSort>(prefs.sessionSort ?? 'new')
+
+  useEffect(() => {
+    localStorage.setItem(LS_PREF, JSON.stringify({ stockView, stockSort, sessionSort }))
+  }, [stockView, stockSort, sessionSort])
+
+  // Supabase 認証
+  useEffect(() => {
+    if (!supabase) return
+    supabase.auth.getSession().then(async ({ data }) => {
+      const uidv = data.session?.user.id ?? null
+      setUserId(uidv)
+      if (uidv) {
+        try {
+          const remote = await loadRemoteState(uidv)
+          if (remote) setState({ ...emptyState(), ...remote })
+        } catch { /* オフライン時はローカルで続行 */ }
+      }
+      setAuthReady(true)
+    })
+    const { data: sub } = supabase.auth.onAuthStateChange((_e, session) => {
+      setUserId(session?.user.id ?? null)
+    })
+    return () => sub.subscription.unsubscribe()
+  }, [])
+
+  const persist = (next: AppState) => {
+    localStorage.setItem(LS_KEY, JSON.stringify(next))
+    if (supabase && userId && !demoMode) {
+      window.clearTimeout(saveTimer.current)
+      saveTimer.current = window.setTimeout(() => {
+        saveRemoteState(userId, next).catch(() => setToast({ msg: '保存に失敗しました（通信を確認してください）' }))
+      }, 600)
+    }
+  }
+
+  const update = (fn: (s: AppState) => AppState, toastMsg?: string, undoable = false) => {
+    const prev = stateRef.current
+    const next = fn(prev)
+    setState(next)
+    persist(next)
+    if (toastMsg) {
+      setToast({
+        msg: toastMsg,
+        undo: undoable ? () => { setState(prev); persist(prev); setToast(null) } : undefined,
+      })
+      window.setTimeout(() => setToast((t) => (t?.msg === toastMsg ? null : t)), 6000)
+    }
+  }
+
+  const startDemo = () => {
+    const d = demoState()
+    setDemoMode(true)
+    setState(d)
+    localStorage.setItem(LS_KEY, JSON.stringify(d))
+  }
+
+  const sendMagicLink = async () => {
+    if (!supabase || !email) return
+    const { error } = await supabase.auth.signInWithOtp({
+      email,
+      options: { emailRedirectTo: window.location.origin },
+    })
+    setLoginMsg(error ? `送信できませんでした: ${error.message}` : 'ログイン用リンクをメールに送りました。メールを開いてタップしてください。')
+  }
+
+  if (!authReady) return <div className="center-page">読み込んでいます…</div>
+
+  // Supabase未設定: 案内 + デモ
+  if (!supabaseConfigured && !demoMode && state.flavors.length === 0) {
+    return (
+      <div className="center-page">
+        <h1>フレーバーログ・在庫管理</h1>
+        <p>このWebアプリは Supabase（無料枠）に接続して、ユーザーごとにデータを保存します。</p>
+        <p>まだ接続設定（VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY）が入っていません。設定手順は README を見てください。</p>
+        <button className="primary-btn" onClick={startDemo}>デモデータで試す</button>
+        <p className="muted">デモはこの端末の中だけに保存されます。</p>
+      </div>
+    )
+  }
+
+  // Supabase設定済み・未ログイン
+  if (supabaseConfigured && !userId && !demoMode) {
+    return (
+      <div className="center-page">
+        <h1>フレーバーログ・在庫管理</h1>
+        <p>メールアドレスを入れると、ログイン用リンクを送ります。パスワードは不要です。</p>
+        <input
+          className="text-input" type="email" placeholder="you@example.com"
+          value={email} onChange={(e) => setEmail(e.target.value)}
+        />
+        <button className="primary-btn" onClick={sendMagicLink} disabled={!email}>ログインリンクを送る</button>
+        {loginMsg && <p>{loginMsg}</p>}
+        <button className="ghost-btn" onClick={startDemo}>ログインせずデモで試す</button>
+      </div>
+    )
+  }
+
+  const detail = detailId ? state.flavors.find((f) => f.id === detailId) : undefined
+
+  return (
+    <div className="app">
+      <header className="app-head">
+        <h1>フレーバーログ</h1>
+        {demoMode && <span className="demo-chip">デモ</span>}
+      </header>
+
+      <main className="app-main">
+        {detail ? (
+          <FlavorDetail
+            flavor={detail} state={state} update={update}
+            onBack={() => setDetailId(null)}
+          />
+        ) : tab === 'stock' ? (
+          <StockTab
+            state={state} update={update} view={stockView} setView={setStockView}
+            sort={stockSort} setSort={setStockSort} onOpen={setDetailId}
+          />
+        ) : tab === 'record' ? (
+          <RecordTab state={state} update={update} sort={sessionSort} setSort={setSessionSort} />
+        ) : tab === 'shopping' ? (
+          <ShoppingTab state={state} update={update} onOpen={setDetailId} />
+        ) : (
+          <SettingsTab state={state} update={update} userId={userId} demoMode={demoMode} />
+        )}
+      </main>
+
+      {toast && (
+        <div className="toast">
+          <span>{toast.msg}</span>
+          {toast.undo && <button onClick={toast.undo}>元に戻す</button>}
+        </div>
+      )}
+
+      <nav className="tabbar">
+        {([
+          ['stock', '在庫'], ['record', '記録'], ['shopping', '買い足し'], ['settings', '設定'],
+        ] as [Tab, string][]).map(([t, label]) => (
+          <button
+            key={t}
+            className={tab === t && !detail ? 'tab active' : 'tab'}
+            onClick={() => { setTab(t); setDetailId(null) }}
+          >{label}</button>
+        ))}
+      </nav>
+    </div>
+  )
+}
+
+type Update = (fn: (s: AppState) => AppState, toastMsg?: string, undoable?: boolean) => void
+
+function StockTab({ state, update, view, setView, sort, setSort, onOpen }: {
+  state: AppState; update: Update; view: StockView; setView: (v: StockView) => void
+  sort: StockSort; setSort: (s: StockSort) => void; onOpen: (id: string) => void
+}) {
+  const [query, setQuery] = useState('')
+  const [showRegister, setShowRegister] = useState(false)
+  const flavors = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    const list = state.flavors.filter((f) =>
+      !q || `${f.brand} ${f.name}`.toLowerCase().includes(q))
+    const sorted = [...list]
+    if (sort === 'brand') sorted.sort((a, b) => a.brand.localeCompare(b.brand) || a.name.localeCompare(b.name))
+    if (sort === 'remaining') sorted.sort((a, b) => openedRemaining(a) - openedRemaining(b))
+    if (sort === 'recent') sorted.sort((a, b) => b.updatedAt - a.updatedAt)
+    if (sort === 'manual') sorted.sort((a, b) => a.sortOrder - b.sortOrder)
+    return sorted
+  }, [state.flavors, query, sort])
+
+  const move = (id: string, dir: -1 | 1) => {
+    update((s) => {
+      const ordered = [...s.flavors].sort((a, b) => a.sortOrder - b.sortOrder)
+      const i = ordered.findIndex((f) => f.id === id)
+      const j = i + dir
+      if (i < 0 || j < 0 || j >= ordered.length) return s
+      ;[ordered[i], ordered[j]] = [ordered[j], ordered[i]]
+      const order = new Map(ordered.map((f, idx) => [f.id, idx]))
+      return { ...s, flavors: s.flavors.map((f) => ({ ...f, sortOrder: order.get(f.id) ?? f.sortOrder })) }
+    })
+  }
+
+  return (
+    <section>
+      <div className="toolbar">
+        <input className="text-input grow" placeholder="フレーバーを検索" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <div className="seg">
+          <button className={view === 'shelf' ? 'on' : ''} onClick={() => setView('shelf')}>棚</button>
+          <button className={view === 'list' ? 'on' : ''} onClick={() => setView('list')}>リスト</button>
+        </div>
+      </div>
+      <div className="toolbar">
+        <label className="muted">並び替え</label>
+        <select className="select" value={sort} onChange={(e) => setSort(e.target.value as StockSort)}>
+          <option value="brand">ブランド順</option>
+          <option value="remaining">残量が少ない順</option>
+          <option value="recent">最近使った順</option>
+          <option value="manual">手動</option>
+        </select>
+        <button className="primary-btn small" onClick={() => setShowRegister(true)}>＋ 登録</button>
+      </div>
+
+      {flavors.length === 0 && (
+        <p className="empty">まだフレーバーがありません。「＋ 登録」から追加してください。</p>
+      )}
+
+      {view === 'shelf' ? (
+        <div className="shelf-wrap">
+          {chunk(flavors, 3).map((row, ri) => (
+            <div key={ri}>
+              <div className="shelf-row">
+                {row.map((f) => (
+                  <button key={f.id} className="shelf-item" onClick={() => onOpen(f.id)}>
+                    <Tupper flavor={f} capacity={state.settings.containerCapacity} low={isLowStock(f, state.settings.lowStockThreshold)} />
+                  </button>
+                ))}
+              </div>
+              <div className="shelf-plank" />
+            </div>
+          ))}
+        </div>
+      ) : (
+        <ul className="flavor-list">
+          {flavors.map((f) => (
+            <li key={f.id} className="flavor-row">
+              <button className="flavor-row-main" onClick={() => onOpen(f.id)}>
+                <span className="thumb placeholder" style={{ background: brandColor(f.brand) }}>{brandAbbr(f.brand)}</span>
+                <span className="flavor-row-text">
+                  <span className="flavor-row-name">{f.name}</span>
+                  <span className="muted">{f.brand}</span>
+                </span>
+                <span className="flavor-row-grams">
+                  {openedRemaining(f)}<small>g</small>
+                  {unopenedBoxes(f).length > 0 && <small className="muted"> 未開封{unopenedBoxes(f).length}</small>}
+                  {isLowStock(f, state.settings.lowStockThreshold) && <span className="low-chip">残り少</span>}
+                </span>
+              </button>
+              {sort === 'manual' && (
+                <span className="move-btns">
+                  <button onClick={() => move(f.id, -1)} aria-label="上へ">↑</button>
+                  <button onClick={() => move(f.id, 1)} aria-label="下へ">↓</button>
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {showRegister && (
+        <FlavorForm
+          title="フレーバーを登録"
+          onClose={() => setShowRegister(false)}
+          onSave={(data) => {
+            update((s) => ({
+              ...s,
+              flavors: [...s.flavors, {
+                id: uid(), ...data, sortOrder: s.flavors.length,
+                createdAt: Date.now(), updatedAt: Date.now(),
+              }],
+            }), '登録しました')
+            setShowRegister(false)
+          }}
+        />
+      )}
+    </section>
+  )
+}
+
+function chunk<T>(arr: T[], n: number): T[][] {
+  const out: T[][] = []
+  for (let i = 0; i < arr.length; i += n) out.push(arr.slice(i, i + n))
+  return out
+}
+
+interface FlavorFormData {
+  brand: string; name: string; leaf: Leaf
+  containers: Flavor['containers']
+}
+
+function FlavorForm({ title, initial, onClose, onSave }: {
+  title: string; initial?: Flavor; onClose: () => void; onSave: (d: FlavorFormData) => void
+}) {
+  const [catalog, setCatalog] = useState<CatalogEntry[]>([])
+  const [brand, setBrand] = useState(initial?.brand ?? '')
+  const [name, setName] = useState(initial?.name ?? '')
+  const [leaf, setLeaf] = useState<Leaf>(initial?.leaf ?? 'blonde')
+  const [remaining, setRemaining] = useState(
+    initial ? String(openedRemaining(initial)) : '')
+  const [picker, setPicker] = useState<'brand' | 'flavor' | null>(null)
+  const [pickerQuery, setPickerQuery] = useState('')
+  const [unopened, setUnopened] = useState<{ gramsEach: number; count: number }[]>(
+    initial ? unopenedSummary(initial) : [])
+  const [freeSize, setFreeSize] = useState('')
+
+  useEffect(() => { loadCatalog().then(({ entries }) => setCatalog(entries)) }, [])
+
+  const brands = useMemo(() => [...new Set(catalog.map((c) => c.brand))].sort(), [catalog])
+  const selected = catalog.find((c) => c.brand === brand && c.name === name)
+  const sizeChips = selected?.sizes ?? []
+
+  const addUnopened = (grams: number) => {
+    if (!(grams > 0)) return
+    setUnopened((u) => {
+      const ex = u.find((x) => x.gramsEach === grams)
+      if (ex) return u.map((x) => x.gramsEach === grams ? { ...x, count: x.count + 1 } : x)
+      return [...u, { gramsEach: grams, count: 1 }].sort((a, b) => a.gramsEach - b.gramsEach)
+    })
+  }
+
+  const save = () => {
+    if (!brand.trim() || !name.trim()) return
+    const rem = Math.max(0, Number(remaining) || 0)
+    const containers: Flavor['containers'] = []
+    if (rem > 0 || !initial) {
+      containers.push({ id: uid(), gramsEach: Math.max(rem, 50), remaining: rem, opened: true })
+    }
+    for (const u of unopened) {
+      for (let i = 0; i < u.count; i++) {
+        containers.push({ id: uid(), gramsEach: u.gramsEach, remaining: u.gramsEach, opened: false })
+      }
+    }
+    onSave({ brand: brand.trim(), name: name.trim(), leaf, containers })
+  }
+
+  return (
+    <Sheet title={title} onClose={onClose}>
+      <label className="field-label">ブランド</label>
+      <button className="picker-field" onClick={() => { setPicker('brand'); setPickerQuery('') }}>
+        {brand || 'タップしてブランドを選ぶ'}
+      </button>
+      <label className="field-label">フレーバー</label>
+      <button className="picker-field" onClick={() => { setPicker('flavor'); setPickerQuery('') }}>
+        {name || 'タップしてフレーバーを選ぶ'}
+      </button>
+      <div className="row-gap">
+        <input className="text-input grow" placeholder="ブランド手入力" value={brand} onChange={(e) => setBrand(e.target.value)} />
+        <input className="text-input grow" placeholder="フレーバー手入力" value={name} onChange={(e) => setName(e.target.value)} />
+      </div>
+
+      <label className="field-label">葉の種類</label>
+      <div className="seg">
+        <button className={leaf === 'blonde' ? 'on' : ''} onClick={() => setLeaf('blonde')}>ブロンド（赤）</button>
+        <button className={leaf === 'dark' ? 'on' : ''} onClick={() => setLeaf('dark')}>ダーク（黒）</button>
+      </div>
+
+      <label className="field-label">開封中の残量（g）</label>
+      <input className="text-input" type="number" inputMode="decimal" placeholder="例: 32.5"
+        value={remaining} onChange={(e) => setRemaining(e.target.value)} />
+
+      <label className="field-label">未開封ストック</label>
+      {sizeChips.length > 0 && (
+        <div className="chip-row">
+          {sizeChips.map((s) => (
+            <button key={s.grams} className="chip" onClick={() => addUnopened(s.grams)}>
+              {s.grams}g{s.price ? ` ¥${s.price.toLocaleString()}` : ''} ＋1箱
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="row-gap">
+        <input className="text-input grow" type="number" inputMode="decimal" placeholder="内容量を自由入力 (g)"
+          value={freeSize} onChange={(e) => setFreeSize(e.target.value)} />
+        <button className="ghost-btn" onClick={() => { addUnopened(Number(freeSize)); setFreeSize('') }}>1箱足す</button>
+      </div>
+      {unopened.length > 0 && (
+        <ul className="unopened-list">
+          {unopened.map((u) => (
+            <li key={u.gramsEach}>
+              <span>{u.gramsEach}g × {u.count}箱</span>
+              <span>
+                <button className="mini-btn" onClick={() =>
+                  setUnopened((list) => list.map((x) => x.gramsEach === u.gramsEach ? { ...x, count: x.count - 1 } : x).filter((x) => x.count > 0))
+                }>−</button>
+                <button className="mini-btn" onClick={() => addUnopened(u.gramsEach)}>＋</button>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <button className="primary-btn" onClick={save} disabled={!brand.trim() || !name.trim()}>保存</button>
+
+      {picker && (
+        <Sheet title={picker === 'brand' ? 'ブランドを選ぶ' : 'フレーバーを選ぶ'} onClose={() => setPicker(null)}>
+          <input className="text-input" placeholder="検索" value={pickerQuery} onChange={(e) => setPickerQuery(e.target.value)} autoFocus />
+          <ul className="picker-list">
+            {picker === 'brand'
+              ? brands.filter((b) => b.toLowerCase().includes(pickerQuery.toLowerCase())).map((b) => (
+                  <li key={b}>
+                    <button onClick={() => {
+                      setBrand(b); setName(''); setPicker('flavor'); setPickerQuery('')
+                    }}>
+                      <span className="dot" style={{ background: brandColor(b) }} />{b}
+                    </button>
+                  </li>
+                ))
+              : catalog
+                  .filter((c) => (!brand || c.brand === brand || pickerQuery) &&
+                    `${c.brand} ${c.name}`.toLowerCase().includes(pickerQuery.toLowerCase()))
+                  .slice(0, 200)
+                  .map((c) => (
+                    <li key={`${c.brand}-${c.name}`}>
+                      <button onClick={() => {
+                        setBrand(c.brand); setName(c.name); setLeaf(c.leaf); setPicker(null)
+                      }}>
+                        <span className="dot" style={{ background: brandColor(c.brand) }} />
+                        {c.name}<small className="muted"> {c.brand}</small>
+                      </button>
+                    </li>
+                  ))}
+          </ul>
+        </Sheet>
+      )}
+    </Sheet>
+  )
+}
+
+function FlavorDetail({ flavor, state, update, onBack }: {
+  flavor: Flavor; state: AppState; update: Update; onBack: () => void
+}) {
+  const [menu, setMenu] = useState(false)
+  const [modal, setModal] = useState<'remaining' | 'open' | 'add' | 'edit' | null>(null)
+  const remaining = openedRemaining(flavor)
+  const summary = unopenedSummary(flavor)
+  const history = state.history.filter((h) => h.flavorId === flavor.id).slice(-8).reverse()
+
+  const patch = (fn: (f: Flavor) => Flavor, msg?: string, undoable = false) =>
+    update((s) => ({ ...s, flavors: s.flavors.map((f) => f.id === flavor.id ? fn(f) : f) }), msg, undoable)
+
+  return (
+    <section>
+      <div className="detail-head">
+        <button className="ghost-btn" onClick={onBack}>← 在庫</button>
+        <div className="menu-wrap">
+          <button className="icon-btn" onClick={() => setMenu(!menu)} aria-label="メニュー">…</button>
+          {menu && (
+            <div className="menu">
+              <button onClick={() => { setMenu(false); setModal('edit') }}>編集</button>
+              <button className="danger" onClick={() => {
+                setMenu(false)
+                if (confirm(`「${flavor.name}」を削除しますか？過去の記録は名前を残して保持されます。`)) {
+                  update((s) => ({ ...s, flavors: s.flavors.filter((f) => f.id !== flavor.id) }), '削除しました', true)
+                  onBack()
+                }
+              }}>削除</button>
+            </div>
+          )}
+        </div>
+      </div>
+      <h2 className="detail-name">{flavor.name}</h2>
+      <p className="muted">
+        <span className="dot" style={{ background: brandColor(flavor.brand) }} /> {flavor.brand}
+        {' '}・{flavor.leaf === 'blonde' ? 'ブロンド' : 'ダーク'}
+      </p>
+      <div className="detail-stats">
+        <div><span className="big-grams">{remaining}<small>g</small></span><span className="muted"> 開封中</span></div>
+        <div className="muted">
+          未開封: {summary.length ? summary.map((u) => `${u.gramsEach}g×${u.count}`).join('、') : 'なし'}
+        </div>
+        {isLowStock(flavor, state.settings.lowStockThreshold) && <span className="low-chip">残りわずか</span>}
+      </div>
+
+      <button className="primary-btn big" onClick={() => setModal('remaining')}>残量を変更</button>
+      <div className="row-gap">
+        <button className="secondary-btn grow" disabled={summary.length === 0} onClick={() => setModal('open')}>未開封を開ける</button>
+        <button className="secondary-btn grow" onClick={() => setModal('add')}>未開封を追加</button>
+      </div>
+      <button className="ghost-btn" onClick={() =>
+        update((s) => ({
+          ...s,
+          plans: [...s.plans, {
+            id: uid(), flavorId: flavor.id, brand: flavor.brand, name: flavor.name,
+            gramsEach: summary[0]?.gramsEach ?? 50, quantity: 1, createdAt: Date.now(),
+          }],
+        }), '買い足しに追加しました')
+      }>買い足しに追加</button>
+
+      {history.length > 0 && (
+        <>
+          <h3>変更履歴</h3>
+          <ul className="history-list">
+            {history.map((h) => (
+              <li key={h.id}>
+                <span>{new Date(h.at).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+                <span>{h.delta > 0 ? '+' : ''}{h.delta}g</span>
+                <span className="muted">{h.reason}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+
+      {modal === 'remaining' && (
+        <RemainingSheet flavor={flavor} onClose={() => setModal(null)}
+          onSave={(newRemaining, reason) => {
+            const delta = round1(newRemaining - remaining)
+            update((s) => ({
+              ...s,
+              flavors: s.flavors.map((f) => {
+                if (f.id !== flavor.id) return f
+                return delta >= 0 ? restoreTo(f, delta) : deductFrom(f, -delta)
+              }),
+              history: [...s.history, { id: uid(), flavorId: flavor.id, at: Date.now(), delta, reason }],
+            }), `残量を ${newRemaining}g にしました`, true)
+            setModal(null)
+          }} />
+      )}
+
+      {modal === 'open' && (
+        <OpenBoxSheet flavor={flavor} onClose={() => setModal(null)}
+          onOpen={(gramsEach, mode) => {
+            patch((f) => {
+              const idx = f.containers.findIndex((c) => !c.opened && c.gramsEach === gramsEach)
+              if (idx === -1) return f
+              let containers = f.containers.map((c, i) =>
+                i === idx ? { ...c, opened: true, remaining: c.gramsEach } : c)
+              if (mode === 'replace') {
+                containers = containers.map((c, i) =>
+                  c.opened && i !== idx ? { ...c, remaining: 0 } : c)
+              }
+              return { ...f, containers, updatedAt: Date.now() }
+            }, `${gramsEach}g の箱を開けました`, true)
+            setModal(null)
+          }} />
+      )}
+
+      {modal === 'add' && (
+        <AddUnopenedSheet flavor={flavor} onClose={() => setModal(null)}
+          onAdd={(list) => {
+            patch((f) => ({
+              ...f, updatedAt: Date.now(),
+              containers: [...f.containers, ...list.flatMap((u) =>
+                Array.from({ length: u.count }, () => ({
+                  id: uid(), gramsEach: u.gramsEach, remaining: u.gramsEach, opened: false,
+                })))],
+            }), '未開封を追加しました', true)
+            setModal(null)
+          }} />
+      )}
+
+      {modal === 'edit' && (
+        <FlavorForm title="フレーバーを編集" initial={flavor} onClose={() => setModal(null)}
+          onSave={(data) => {
+            patch((f) => ({ ...f, ...data, updatedAt: Date.now() }), '保存しました')
+            setModal(null)
+          }} />
+      )}
+    </section>
+  )
+}
+
+function RemainingSheet({ flavor, onClose, onSave }: {
+  flavor: Flavor; onClose: () => void; onSave: (newRemaining: number, reason: string) => void
+}) {
+  const current = openedRemaining(flavor)
+  const [mode, setMode] = useState<'direct' | 'delta'>('direct')
+  const [direct, setDirect] = useState(String(current))
+  const [delta, setDelta] = useState('0')
+  const [reason, setReason] = useState('量り直した')
+
+  const next = mode === 'direct'
+    ? Math.max(0, Number(direct) || 0)
+    : Math.max(0, round1(current + (Number(delta) || 0)))
+  const diff = round1(next - current)
+
+  return (
+    <Sheet title="残量を変更" onClose={onClose}>
+      <div className="seg">
+        <button className={mode === 'direct' ? 'on' : ''} onClick={() => setMode('direct')}>残量を直接入力</button>
+        <button className={mode === 'delta' ? 'on' : ''} onClick={() => setMode('delta')}>増減で入力</button>
+      </div>
+
+      {mode === 'direct' ? (
+        <>
+          <label className="field-label">はかりの数字（g）</label>
+          <input className="text-input big-input" type="number" inputMode="decimal" autoFocus
+            value={direct} onChange={(e) => setDirect(e.target.value)} />
+        </>
+      ) : (
+        <>
+          <label className="field-label">増減（g）</label>
+          <input className="text-input big-input" type="number" inputMode="decimal" autoFocus
+            value={delta} onChange={(e) => setDelta(e.target.value)} />
+        </>
+      )}
+
+      <div className="chip-row">
+        {[-10, -5, -1, 1, 5, 10].map((d) => (
+          <button key={d} className="chip" onClick={() => {
+            if (mode === 'direct') setDirect(String(Math.max(0, round1((Number(direct) || 0) + d))))
+            else setDelta(String(round1((Number(delta) || 0) + d)))
+          }}>{d > 0 ? `+${d}` : d}g</button>
+        ))}
+      </div>
+
+      <p className="preview">残量 {current}g → {next}g（{diff > 0 ? '+' : ''}{diff}g）になります</p>
+
+      <label className="field-label">理由</label>
+      <div className="chip-row">
+        {['使った', '量り直した', '捨てた', '補充した'].map((r) => (
+          <button key={r} className={reason === r ? 'chip on' : 'chip'} onClick={() => setReason(r)}>{r}</button>
+        ))}
+      </div>
+      {reason === '使った' && (
+        <p className="warn">「使った」で減らした分を、あとでミックス記録でも引くと二重に減ります。記録する場合は理由を「量り直した」にしてください。</p>
+      )}
+
+      <button className="primary-btn" onClick={() => onSave(next, reason)}>反映する</button>
+    </Sheet>
+  )
+}
+
+function OpenBoxSheet({ flavor, onClose, onOpen }: {
+  flavor: Flavor; onClose: () => void; onOpen: (gramsEach: number, mode: 'combine' | 'replace') => void
+}) {
+  const summary = unopenedSummary(flavor)
+  const [size, setSize] = useState(summary[0]?.gramsEach ?? 0)
+  const [mode, setMode] = useState<'combine' | 'replace'>('combine')
+  const remaining = openedRemaining(flavor)
+  return (
+    <Sheet title="未開封を開ける" onClose={onClose}>
+      <label className="field-label">開けるサイズ</label>
+      <div className="chip-row">
+        {summary.map((u) => (
+          <button key={u.gramsEach} className={size === u.gramsEach ? 'chip on' : 'chip'}
+            onClick={() => setSize(u.gramsEach)}>{u.gramsEach}g（{u.count}箱）</button>
+        ))}
+      </div>
+      {remaining > 0 && (
+        <>
+          <label className="field-label">開封中の残り {remaining}g はどうしますか</label>
+          <div className="seg">
+            <button className={mode === 'combine' ? 'on' : ''} onClick={() => setMode('combine')}>合わせる</button>
+            <button className={mode === 'replace' ? 'on' : ''} onClick={() => setMode('replace')}>入れ替える</button>
+          </div>
+        </>
+      )}
+      <button className="primary-btn" disabled={!size} onClick={() => onOpen(size, mode)}>開ける</button>
+    </Sheet>
+  )
+}
+
+function AddUnopenedSheet({ flavor, onClose, onAdd }: {
+  flavor: Flavor; onClose: () => void
+  onAdd: (list: { gramsEach: number; count: number }[]) => void
+}) {
+  const [catalog, setCatalog] = useState<CatalogEntry[]>([])
+  const [list, setList] = useState<{ gramsEach: number; count: number }[]>([])
+  const [freeSize, setFreeSize] = useState('')
+  useEffect(() => { loadCatalog().then(({ entries }) => setCatalog(entries)) }, [])
+  const entry = catalog.find((c) => c.brand === flavor.brand && c.name === flavor.name)
+
+  const add = (grams: number) => {
+    if (!(grams > 0)) return
+    setList((l) => {
+      const ex = l.find((x) => x.gramsEach === grams)
+      return ex
+        ? l.map((x) => x.gramsEach === grams ? { ...x, count: x.count + 1 } : x)
+        : [...l, { gramsEach: grams, count: 1 }].sort((a, b) => a.gramsEach - b.gramsEach)
+    })
+  }
+
+  return (
+    <Sheet title="未開封を追加" onClose={onClose}>
+      {entry && entry.sizes.length > 0 && (
+        <div className="chip-row">
+          {entry.sizes.map((s) => (
+            <button key={s.grams} className="chip" onClick={() => add(s.grams)}>
+              {s.grams}g{s.price ? ` ¥${s.price.toLocaleString()}` : ''} ＋1箱
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="row-gap">
+        <input className="text-input grow" type="number" inputMode="decimal" placeholder="内容量を自由入力 (g)"
+          value={freeSize} onChange={(e) => setFreeSize(e.target.value)} />
+        <button className="ghost-btn" onClick={() => { add(Number(freeSize)); setFreeSize('') }}>1箱足す</button>
+      </div>
+      {list.map((u) => (
+        <div key={u.gramsEach} className="unopened-row">
+          <span>{u.gramsEach}g × {u.count}箱</span>
+          <span>
+            <button className="mini-btn" onClick={() =>
+              setList((l) => l.map((x) => x.gramsEach === u.gramsEach ? { ...x, count: x.count - 1 } : x).filter((x) => x.count > 0))}>−</button>
+            <button className="mini-btn" onClick={() => add(u.gramsEach)}>＋</button>
+          </span>
+        </div>
+      ))}
+      <button className="primary-btn" disabled={list.length === 0} onClick={() => onAdd(list)}>追加する</button>
+    </Sheet>
+  )
+}
+
+function presetUsage(state: AppState, kind: 'heat' | 'hagal') {
+  const counts = new Map<string, { count: number; last: number }>()
+  for (const s of state.sessions) {
+    const name = kind === 'heat' ? s.heat : s.hagal
+    if (!name) continue
+    const cur = counts.get(name) ?? { count: 0, last: 0 }
+    cur.count++
+    cur.last = Math.max(cur.last, s.createdAt)
+    counts.set(name, cur)
+  }
+  return counts
+}
+
+function sortedPresets(state: AppState, kind: 'heat' | 'hagal'): Preset[] {
+  const usage = presetUsage(state, kind)
+  return state.presets.filter((p) => p.kind === kind).sort((a, b) => {
+    const ua = usage.get(a.name) ?? { count: 0, last: 0 }
+    const ub = usage.get(b.name) ?? { count: 0, last: 0 }
+    return ub.count - ua.count || ub.last - ua.last || a.name.localeCompare(b.name)
+  })
+}
+
+const kanaFold = (s: string) =>
+  s.toLowerCase().replace(/[ぁ-ん]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0x60))
+
+function PresetPicker({ label, kind, value, state, update, onChange }: {
+  label: string; kind: 'heat' | 'hagal'; value: string
+  state: AppState; update: Update; onChange: (v: string) => void
+}) {
+  const [query, setQuery] = useState('')
+  const [expanded, setExpanded] = useState(false)
+  const [newName, setNewName] = useState('')
+  const all = sortedPresets(state, kind)
+  const filtered = all.filter((p) => kanaFold(p.name).includes(kanaFold(query)))
+  const shown = expanded || query ? filtered : filtered.slice(0, 8)
+
+  return (
+    <div>
+      <label className="field-label">{label}</label>
+      <input className="text-input" placeholder={`${label}を検索`} value={query}
+        onChange={(e) => setQuery(e.target.value)} />
+      <div className="chip-row">
+        {shown.map((p) => (
+          <button key={p.id} className={value === p.name ? 'chip on' : 'chip'}
+            onClick={() => onChange(value === p.name ? '' : p.name)}>{p.name}</button>
+        ))}
+        {!expanded && !query && filtered.length > 8 && (
+          <button className="chip" onClick={() => setExpanded(true)}>もっと見る（残り{filtered.length - 8}件）</button>
+        )}
+      </div>
+      {value && !all.some((p) => p.name === value) && (
+        <p className="muted">「{value}」（未登録）
+          <button className="mini-btn" onClick={() =>
+            update((s) => ({ ...s, presets: [...s.presets, { id: uid(), kind, name: value }] }), '登録しました')
+          }>登録する</button>
+        </p>
+      )}
+      <div className="row-gap">
+        <input className="text-input grow" placeholder={`新しい${label}を登録`} value={newName}
+          onChange={(e) => setNewName(e.target.value)} />
+        <button className="ghost-btn" disabled={!newName.trim()} onClick={() => {
+          const name = newName.trim()
+          if (!all.some((p) => p.name === name)) {
+            update((s) => ({ ...s, presets: [...s.presets, { id: uid(), kind, name }] }))
+          }
+          onChange(name)
+          setNewName('')
+        }}>登録して選ぶ</button>
+      </div>
+    </div>
+  )
+}
+
+interface DraftItem { flavorId: string; ratio: number }
+
+function RecordTab({ state, update, sort, setSort }: {
+  state: AppState; update: Update; sort: SessionSort; setSort: (s: SessionSort) => void
+}) {
+  const [editing, setEditing] = useState<Session | null>(null)
+  const [creating, setCreating] = useState<Session | null>(null) // もう一度用テンプレート
+  const [showForm, setShowForm] = useState(false)
+  const [query, setQuery] = useState('')
+
+  const sessions = useMemo(() => {
+    const q = kanaFold(query)
+    const list = state.sessions.filter((s) =>
+      !q || kanaFold(`${s.items.map((i) => `${i.brand} ${i.name}`).join(' ')} ${s.heat} ${s.hagal} ${s.memo}`).includes(q))
+    const sorted = [...list]
+    if (sort === 'new') sorted.sort((a, b) => b.createdAt - a.createdAt)
+    if (sort === 'old') sorted.sort((a, b) => a.createdAt - b.createdAt)
+    if (sort === 'starDesc') sorted.sort((a, b) => (b.rating || -1) - (a.rating || -1) || b.createdAt - a.createdAt)
+    if (sort === 'starAsc') sorted.sort((a, b) => (a.rating || 99) - (b.rating || 99) || b.createdAt - a.createdAt)
+    return sorted
+  }, [state.sessions, sort, query])
+
+  const recent = [...state.sessions].sort((a, b) => b.createdAt - a.createdAt).slice(0, 3)
+
+  const saveSession = (draft: Session, original: Session | null, deduct: boolean) => {
+    update((s) => {
+      let flavors = s.flavors
+      // 編集時は旧差し引きを戻してから新差し引き
+      if (original?.deducted) {
+        for (const item of original.items) {
+          flavors = flavors.map((f) => f.id === item.flavorId ? restoreTo(f, item.grams) : f)
+        }
+      }
+      if (deduct) {
+        for (const item of draft.items) {
+          flavors = flavors.map((f) => f.id === item.flavorId ? deductFrom(f, item.grams) : f)
+        }
+      }
+      const sessions = original
+        ? s.sessions.map((x) => x.id === original.id ? { ...draft, id: original.id, createdAt: original.createdAt } : x)
+        : [...s.sessions, draft]
+      return { ...s, flavors, sessions }
+    }, original ? '記録を更新しました' : '記録しました', true)
+    setShowForm(false); setEditing(null); setCreating(null)
+  }
+
+  return (
+    <section>
+      {recent.length > 0 && (
+        <>
+          <h3>直近のミックス</h3>
+          <div className="recent-row">
+            {recent.map((s) => (
+              <div key={s.id} className="recent-card">
+                <div className="recent-items">{s.items.map((i) => `${i.name} ${i.ratio}%`).join(' / ')}</div>
+                <div className="muted">{s.totalGrams}g{ s.rating ? ` ・★${s.rating}` : ''}</div>
+                <button className="secondary-btn" onClick={() => { setCreating(s); setShowForm(true) }}>もう一度</button>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
+      <div className="toolbar">
+        <input className="text-input grow" placeholder="記録を検索" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <select className="select" value={sort} onChange={(e) => setSort(e.target.value as SessionSort)}>
+          <option value="new">新しい順</option>
+          <option value="starDesc">星が高い順</option>
+          <option value="starAsc">星が低い順</option>
+          <option value="old">古い順</option>
+        </select>
+        <button className="primary-btn small" onClick={() => { setCreating(null); setEditing(null); setShowForm(true) }}>＋ 記録</button>
+      </div>
+
+      {sessions.length === 0 && <p className="empty">まだ記録がありません。</p>}
+      <ul className="session-list">
+        {sessions.map((s) => (
+          <li key={s.id} className="session-card">
+            <div className="session-head">
+              <span className="muted">{new Date(s.createdAt).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+              <Stars value={s.rating} />
+              <button className={s.favorite ? 'fav on' : 'fav'} aria-label="お気に入り"
+                onClick={() => update((st) => ({
+                  ...st, sessions: st.sessions.map((x) => x.id === s.id ? { ...x, favorite: !x.favorite } : x),
+                }))}>♥</button>
+            </div>
+            <div>{s.items.map((i) => `${i.name} ${i.ratio}%（${i.grams}g）`).join(' / ')}</div>
+            <div className="muted">合計 {s.totalGrams}g{s.deducted ? '' : ' ・在庫から引いていない'}</div>
+            {(s.heat || s.hagal) && (
+              <div className="chip-row">
+                {s.heat && <span className="badge">{s.heat}</span>}
+                {s.hagal && <span className="badge">ハガル: {s.hagal}</span>}
+              </div>
+            )}
+            {s.memo && <p>{s.memo}</p>}
+            <div className="row-gap">
+              <button className="ghost-btn" onClick={() => { setCreating(s); setShowForm(true) }}>もう一度作る</button>
+              <button className="ghost-btn" onClick={() => { setEditing(s); setShowForm(true) }}>編集</button>
+              <button className="ghost-btn danger" onClick={() => {
+                if (!confirm('この記録を削除しますか？引いていた在庫は戻ります。')) return
+                update((st) => {
+                  let flavors = st.flavors
+                  if (s.deducted) {
+                    for (const item of s.items) {
+                      flavors = flavors.map((f) => f.id === item.flavorId ? restoreTo(f, item.grams) : f)
+                    }
+                  }
+                  return { ...st, flavors, sessions: st.sessions.filter((x) => x.id !== s.id) }
+                }, '記録を削除しました', true)
+              }}>削除</button>
+            </div>
+          </li>
+        ))}
+      </ul>
+
+      {showForm && (
+        <SessionForm
+          state={state} update={update}
+          template={editing ?? creating}
+          isEdit={Boolean(editing)}
+          onClose={() => { setShowForm(false); setEditing(null); setCreating(null) }}
+          onSave={(draft, deduct) => saveSession(draft, editing, deduct)}
+        />
+      )}
+    </section>
+  )
+}
+
+function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
+  state: AppState; update: Update; template: Session | null; isEdit: boolean
+  onClose: () => void; onSave: (draft: Session, deduct: boolean) => void
+}) {
+  const [total, setTotal] = useState(template?.totalGrams ?? 15)
+  const [items, setItems] = useState<DraftItem[]>(
+    template?.items.map((i) => ({ flavorId: i.flavorId, ratio: i.ratio })) ?? [])
+  const [rating, setRating] = useState(template?.rating ?? 0)
+  const [memo, setMemo] = useState(template?.memo ?? '')
+  const [heat, setHeat] = useState(template?.heat ?? '')
+  const [hagal, setHagal] = useState(template?.hagal ?? '')
+  const [shortageChoice, setShortageChoice] = useState<'open' | 'change' | 'noduct' | null>(null)
+
+  const ratioSum = items.reduce((s, i) => s + i.ratio, 0)
+  const gramsOf = (ratio: number) => round1((total * ratio) / 100)
+  const shortages = items.map((i) => {
+    const f = state.flavors.find((x) => x.id === i.flavorId)
+    const need = gramsOf(i.ratio)
+    const have = f ? openedRemaining(f) : 0
+    return { item: i, flavor: f, need, have, short: need > have }
+  }).filter((x) => x.short)
+
+  const canSave = items.length > 0 && total > 0 && ratioSum === 100
+
+  const doSave = (deduct: boolean) => {
+    onSave({
+      id: uid(), createdAt: Date.now(), totalGrams: total, rating, memo,
+      favorite: template?.favorite ?? false, heat, hagal, deducted: deduct,
+      items: items.map((i) => {
+        const f = state.flavors.find((x) => x.id === i.flavorId)
+        return {
+          flavorId: i.flavorId, brand: f?.brand ?? '', name: f?.name ?? '(削除済み)',
+          ratio: i.ratio, grams: gramsOf(i.ratio),
+        }
+      }),
+    }, deduct)
+  }
+
+  const handleSave = () => {
+    if (shortages.length === 0) { doSave(true); return }
+    setShortageChoice('change')
+  }
+
+  const openShortageBoxes = () => {
+    // 不足分をまかなえる未開封を開けてから保存
+    update((s) => ({
+      ...s,
+      flavors: s.flavors.map((f) => {
+        const sh = shortages.find((x) => x.flavor?.id === f.id)
+        if (!sh) return f
+        let containers = [...f.containers]
+        let have = openedRemaining(f)
+        for (let i = 0; i < containers.length && have < sh.need; i++) {
+          if (!containers[i].opened) {
+            containers[i] = { ...containers[i], opened: true, remaining: containers[i].gramsEach }
+            have = round1(have + containers[i].gramsEach)
+          }
+        }
+        return { ...f, containers }
+      }),
+    }))
+    // 開封後の在庫で引くため、少し待ってから保存（状態反映後）
+    setTimeout(() => doSave(true), 50)
+  }
+
+  return (
+    <Sheet title={isEdit ? '記録を編集' : template ? 'もう一度作る' : 'ミックスを記録'} onClose={onClose}>
+      <label className="field-label">総使用量（g）</label>
+      <div className="chip-row">
+        {[12, 15, 18].map((g) => (
+          <button key={g} className={total === g ? 'chip big-chip on' : 'chip big-chip'} onClick={() => setTotal(g)}>{g}g</button>
+        ))}
+        <input className="text-input small-input" type="number" inputMode="decimal" value={total}
+          onChange={(e) => setTotal(Number(e.target.value) || 0)} />
+      </div>
+
+      <label className="field-label">フレーバーと比率（合計 {ratioSum}%）</label>
+      {items.map((item, idx) => {
+        const f = state.flavors.find((x) => x.id === item.flavorId)
+        return (
+          <div key={idx} className="mix-row">
+            <span className="grow">{f ? `${f.name}` : '(削除済み)'}<small className="muted"> {f?.brand}</small></span>
+            <button className="mini-btn" onClick={() =>
+              setItems(items.map((x, i) => i === idx ? { ...x, ratio: Math.max(0, x.ratio - 5) } : x))}>−</button>
+            <span className="ratio">{item.ratio}%</span>
+            <button className="mini-btn" onClick={() =>
+              setItems(items.map((x, i) => i === idx ? { ...x, ratio: Math.min(100, x.ratio + 5) } : x))}>＋</button>
+            <span className="muted">{gramsOf(item.ratio)}g</span>
+            <button className="mini-btn" aria-label="外す"
+              onClick={() => setItems(items.filter((_, i) => i !== idx))}>✕</button>
+          </div>
+        )
+      })}
+      <select className="select full" value="" onChange={(e) => {
+        if (!e.target.value) return
+        const rest = Math.max(0, 100 - ratioSum)
+        setItems([...items, { flavorId: e.target.value, ratio: items.length === 0 ? 100 : rest }])
+      }}>
+        <option value="">＋ フレーバーを追加</option>
+        {state.flavors.filter((f) => !items.some((i) => i.flavorId === f.id)).map((f) => (
+          <option key={f.id} value={f.id}>{f.brand} {f.name}（残り{openedRemaining(f)}g）</option>
+        ))}
+      </select>
+      {ratioSum !== 100 && items.length > 0 && <p className="warn">比率の合計を100%にしてください（現在 {ratioSum}%）</p>}
+
+      <PresetPicker label="ヒートマネジメント" kind="heat" value={heat} state={state} update={update} onChange={setHeat} />
+      <PresetPicker label="ハガル" kind="hagal" value={hagal} state={state} update={update} onChange={setHagal} />
+
+      <label className="field-label">評価</label>
+      <Stars value={rating} onChange={setRating} />
+      <label className="field-label">メモ</label>
+      <textarea className="text-input" rows={2} value={memo} onChange={(e) => setMemo(e.target.value)} />
+
+      {shortageChoice && shortages.length > 0 && (
+        <div className="shortage-box">
+          <p>在庫が足りません:
+            {shortages.map((x) => ` ${x.flavor?.name} 必要${x.need}g / 残り${x.have}g`).join('、')}
+          </p>
+          <div className="col-gap">
+            <button className="secondary-btn" onClick={openShortageBoxes}>未開封を開けて保存</button>
+            <button className="secondary-btn" onClick={() => setShortageChoice(null)}>使用量を変える</button>
+            <button className="secondary-btn" onClick={() => doSave(false)}>在庫から引かずに記録だけ保存</button>
+          </div>
+        </div>
+      )}
+
+      <button className="primary-btn" disabled={!canSave} onClick={handleSave}>保存</button>
+    </Sheet>
+  )
+}
+
+function ShoppingTab({ state, update, onOpen }: {
+  state: AppState; update: Update; onOpen: (id: string) => void
+}) {
+  const low = state.flavors.filter((f) => isLowStock(f, state.settings.lowStockThreshold))
+  const plannedIds = new Set(state.plans.map((p) => p.flavorId))
+
+  const complete = (plan: PurchasePlan) => {
+    update((s) => {
+      let flavors = s.flavors
+      if (plan.flavorId) {
+        flavors = flavors.map((f) => f.id === plan.flavorId ? {
+          ...f, updatedAt: Date.now(),
+          containers: [...f.containers, ...Array.from({ length: plan.quantity }, () => ({
+            id: uid(), gramsEach: plan.gramsEach, remaining: plan.gramsEach, opened: false,
+          }))],
+        } : f)
+      }
+      return { ...s, flavors, plans: s.plans.filter((p) => p.id !== plan.id) }
+    }, '購入済みにして未開封ストックへ反映しました', true)
+  }
+
+  return (
+    <section>
+      <h3>購入予定</h3>
+      {state.plans.length === 0 && <p className="empty">購入予定はありません。</p>}
+      <ul className="plan-list">
+        {state.plans.map((p) => (
+          <li key={p.id} className="plan-row">
+            <span className="grow">
+              <strong>{p.name}</strong> <small className="muted">{p.brand}</small>
+              <span className="plan-edit">
+                <input type="number" className="small-input" value={p.gramsEach} min={1}
+                  onChange={(e) => update((s) => ({
+                    ...s, plans: s.plans.map((x) => x.id === p.id ? { ...x, gramsEach: Number(e.target.value) || 1 } : x),
+                  }))} />g ×
+                <input type="number" className="small-input" value={p.quantity} min={1}
+                  onChange={(e) => update((s) => ({
+                    ...s, plans: s.plans.map((x) => x.id === p.id ? { ...x, quantity: Math.max(1, Number(e.target.value) || 1) } : x),
+                  }))} />箱
+              </span>
+            </span>
+            <button className="secondary-btn" onClick={() => complete(p)}>購入済み</button>
+            <button className="ghost-btn danger" onClick={() =>
+              update((s) => ({ ...s, plans: s.plans.filter((x) => x.id !== p.id) }), '取り消しました', true)
+            }>取消</button>
+          </li>
+        ))}
+      </ul>
+
+      <h3>残りわずか候補</h3>
+      {low.length === 0 && <p className="empty">残りわずかのフレーバーはありません。</p>}
+      <ul className="flavor-list">
+        {low.map((f) => (
+          <li key={f.id} className="flavor-row">
+            <button className="flavor-row-main" onClick={() => onOpen(f.id)}>
+              <span className="thumb placeholder" style={{ background: brandColor(f.brand) }}>{brandAbbr(f.brand)}</span>
+              <span className="flavor-row-text">
+                <span className="flavor-row-name">{f.name}</span>
+                <span className="muted">{f.brand}</span>
+              </span>
+              <span className="flavor-row-grams">{openedRemaining(f)}<small>g</small></span>
+            </button>
+            {!plannedIds.has(f.id) && (
+              <button className="secondary-btn" onClick={() =>
+                update((s) => ({
+                  ...s,
+                  plans: [...s.plans, {
+                    id: uid(), flavorId: f.id, brand: f.brand, name: f.name,
+                    gramsEach: 50, quantity: 1, createdAt: Date.now(),
+                  }],
+                }), '購入予定に入れました')
+              }>予定に入れる</button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
+function SettingsTab({ state, update, userId, demoMode }: {
+  state: AppState; update: Update; userId: string | null; demoMode: boolean
+}) {
+  const setSetting = (key: 'lowStockThreshold' | 'containerCapacity', value: number) =>
+    update((s) => ({ ...s, settings: { ...s.settings, [key]: value } }))
+
+  return (
+    <section>
+      <h3>残りわずかの基準</h3>
+      <div className="row-gap">
+        <input type="number" className="text-input small-input" value={state.settings.lowStockThreshold}
+          onChange={(e) => setSetting('lowStockThreshold', Math.max(0, Number(e.target.value) || 0))} />
+        <span>g以下（未開封がないとき）で「残り少」</span>
+      </div>
+
+      <h3>表示</h3>
+      <div className="row-gap">
+        <span>棚の中身の高さの分母（容器の満量）</span>
+        <input type="number" className="text-input small-input" value={state.settings.containerCapacity}
+          onChange={(e) => setSetting('containerCapacity', Math.max(1, Number(e.target.value) || 100))} />
+        <span>g</span>
+      </div>
+
+      <PresetManager title="ヒートマネジメントの登録" kind="heat" state={state} update={update} />
+      <PresetManager title="ハガルの登録" kind="hagal" state={state} update={update} />
+
+      <h3>アカウント</h3>
+      {demoMode && <p className="muted">デモモードです。データはこの端末の中だけに保存されます。</p>}
+      {userId && supabase && (
+        <button className="ghost-btn" onClick={async () => {
+          await supabase!.auth.signOut()
+          location.reload()
+        }}>ログアウト</button>
+      )}
+    </section>
+  )
+}
+
+function PresetManager({ title, kind, state, update }: {
+  title: string; kind: 'heat' | 'hagal'; state: AppState; update: Update
+}) {
+  const [newName, setNewName] = useState('')
+  const presets = sortedPresets(state, kind)
+  const usage = presetUsage(state, kind)
+
+  return (
+    <div>
+      <h3>{title}</h3>
+      <div className="row-gap">
+        <input className="text-input grow" placeholder="名前を入れて登録" value={newName}
+          onChange={(e) => setNewName(e.target.value)} />
+        <button className="secondary-btn" disabled={!newName.trim()} onClick={() => {
+          const name = newName.trim()
+          if (!presets.some((p) => p.name === name)) {
+            update((s) => ({ ...s, presets: [...s.presets, { id: uid(), kind, name }] }), '登録しました')
+          }
+          setNewName('')
+        }}>登録</button>
+      </div>
+      <ul className="preset-list">
+        {presets.map((p) => {
+          const u = usage.get(p.name)
+          return (
+            <li key={p.id}>
+              <span className="grow">
+                {p.name}
+                {u && <small className="muted"> {u.count}回 ・最終 {new Date(u.last).toLocaleDateString('ja-JP')}</small>}
+              </span>
+              <button className="ghost-btn" onClick={() => {
+                const name = prompt('新しい名前', p.name)
+                if (name?.trim()) {
+                  update((s) => ({
+                    ...s, presets: s.presets.map((x) => x.id === p.id ? { ...x, name: name.trim() } : x),
+                  }), '名前を変えました')
+                }
+              }}>編集</button>
+              <button className="ghost-btn danger" onClick={() =>
+                update((s) => ({ ...s, presets: s.presets.filter((x) => x.id !== p.id) }), '削除しました', true)
+              }>削除</button>
+            </li>
+          )
+        })}
+      </ul>
+    </div>
+  )
+}

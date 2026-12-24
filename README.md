@@ -1,0 +1,72 @@
+# フレーバーログ・在庫管理（Webアプリ版）
+
+自宅用シーシャフレーバーの在庫管理とミックス記録ができるWebアプリ（PWA）です。
+友達に無料で紹介する段階を想定し、**Vercel Hobby + Supabase Free** の無料枠で運用できます。
+
+- フロント: Vite + React + TypeScript（PWA対応、ホーム画面に追加できます）
+- バックエンド: Supabase（Postgres + Auth）
+- ログイン: メールのマジックリンク（パスワード不要）
+- データ: ユーザーごとに分離（Row Level Security）
+
+## ローカルで確認する
+
+```bash
+cd flavor-log
+npm install
+npm run dev
+```
+
+Supabase未接続でも「デモデータで試す」から画面を確認できます（データはその端末内のみ）。
+
+## 公開手順（無料）
+
+### 1. Supabaseプロジェクトを作る
+
+1. https://supabase.com でアカウントを作り、新規プロジェクトを作成（Freeプラン）
+2. 左メニュー **SQL Editor** を開き、`supabase/schema.sql` の中身を貼って **Run**
+   - ユーザーごとのデータ保存テーブル（RLS付き）が作られます
+3. **Authentication > Providers > Email** が有効になっていることを確認
+   （マジックリンクは初期設定で有効です）
+4. **Authentication > URL Configuration** で、公開後のURL（後述のVercelのURL）を
+   Site URL と Redirect URLs に追加してください。ログインリンクの戻り先になります。
+5. **Project Settings > API** から以下を控えます
+   - Project URL
+   - anon public キー
+
+### 2. Vercelへデプロイする
+
+1. https://vercel.com でアカウントを作る（Hobbyプラン、無料）
+2. このフォルダをGitHubリポジトリにpushし、Vercelで **Add New > Project** から取り込む
+   - Framework Preset は Vite が自動判定されます
+   - Build Command: `npm run build` / Output Directory: `dist`（初期値のまま）
+3. **Environment Variables** に以下を設定
+   - `VITE_SUPABASE_URL` = SupabaseのProject URL
+   - `VITE_SUPABASE_ANON_KEY` = anon publicキー
+4. **Deploy** を押すと `https://◯◯◯.vercel.app` のURLが発行されます
+5. そのURLを手順1-4のSupabase側（Site URL / Redirect URLs）に登録して完了
+
+友達にはURLを送るだけです。メールアドレスでログインすれば、各自のデータで使えます。
+スマホではブラウザの「ホーム画面に追加」でアプリのように起動できます。
+
+### 更新のしかた
+
+コードを修正してGitHubにpushすると、Vercelが自動で新しい版を公開します。
+データはSupabase側にあるので、更新しても各自の在庫・記録は消えません。
+
+## 注意点（無料枠）
+
+- Supabase Freeは、1週間まったく使われないとプロジェクトが一時停止します。
+  ダッシュボードから再開できます。利用者が増えたらPro（月25ドル）で停止なしになります。
+- Vercel Hobbyは個人・非商用向けです。収益化する場合はPro（月20ドル）へ。
+- フレーバー候補は認可たばこデータベース（https://flavor-authorization.y8a.jp/）の
+  台帳取得を試み、読めない場合は同梱スナップショット（主要メーカーの代表銘柄）を使います。
+  台帳にないものは手入力できます。
+
+## 構成メモ
+
+- `src/App.tsx` … 画面とロジック（在庫/棚/記録/買い足し/設定）
+- `src/catalog.ts` … メーカー蓋色、台帳スナップショット、台帳取得
+- `src/supabase.ts` … Supabase接続とデータ保存
+- `supabase/schema.sql` … DBスキーマ（RLS）
+- データは `user_state` テーブルにユーザーごとのJSONで保存しています。
+  利用者が増えて集計が必要になったら正規化テーブルへの移行を検討してください。
