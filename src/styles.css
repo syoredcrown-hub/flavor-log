@@ -414,6 +414,14 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
   color: var(--ink); font-size: 17px;
 }
 .suggest-list li button:active { background: var(--accent-soft); }
+.suggest-head {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 6px 10px 2px; color: var(--sub); font-size: 13px; font-weight: 700;
+}
+.suggest-list li button.suggest-close {
+  width: auto; min-height: 36px; padding: 6px 12px;
+  color: var(--accent); font-size: 14px; font-weight: 700;
+}
 .suggest-note { margin: 8px 2px 0; }
 
 /* 保存ボタンはフォーム下部に固定し、キーボードやスクロールで隠れないようにする */

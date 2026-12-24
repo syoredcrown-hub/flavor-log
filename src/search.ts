@@ -110,7 +110,7 @@ shun: ['シュン'],
 // 英語の単語（小文字）→ 日本語の読み・通称。果物・スイーツ・飲み物・スパイス等。
 const WORD_READINGS: Record<string, string[]> = {
 // 果物
-apple: ['アップル', 'リンゴ'], apricot: ['アプリコット', 'アンズ'],
+apple: ['アップル', 'リンゴ'], apples: ['アップル', 'リンゴ'], apricot: ['アプリコット', 'アンズ'],
 banana: ['バナナ'], berry: ['ベリー'], blackberry: ['ブラックベリー'],
 blueberry: ['ブルーベリー'], cantaloupe: ['カンタロープ', 'メロン'],
 cherry: ['チェリー', 'サクランボ'], citrus: ['シトラス', 'カンキツ'],
@@ -176,7 +176,7 @@ royal: ['ロイヤル'], salt: ['ソルト', 'シオ'], salty: ['ソルティ'],
 silver: ['シルバー', 'ギン'], smoke: ['スモーク', 'ケムリ'],
 snow: ['スノー', 'ユキ'], sour: ['サワー', 'スッパイ'],
 summer: ['サマー', 'ナツ'], sweet: ['スイート', 'アマイ'],
-tobacco: ['タバコ'], tropical: ['トロピカル'], two: ['ツー'],
+tobacco: ['タバコ'], tropical: ['トロピカル'], two: ['ツー', 'ダブル'],
 white: ['ホワイト', 'シロ'], winter: ['ウィンター', 'フユ'],
 wood: ['ウッド', 'キ'], cactus: ['カクタス', 'サボテン'],
 pumpkin: ['パンプキン', 'カボチャ'], tomato: ['トマト'],
@@ -186,8 +186,24 @@ potato: ['ポテト', 'イモ'], kashmir: ['カシミール'],
 ambrosia: ['アンブロシア'], supernova: ['スーパーノヴァ'],
 grenadine: ['グレナデン', 'グレナダ'], granada: ['グラナダ'],
 casis: ['カシス'], cassis: ['カシス'], bergamot: ['ベルガモット'],
-juniper: ['ジュニパー'],
+juniper: ['ジュニパー'], shake: ['シェイク'], cane: ['ケイン'],
+bomb: ['ボム'], shell: ['シェル'], frozen: ['フローズン'],
+cider: ['サイダー'], musk: ['ムスク'], whitepeach: ['シロモモ'],
 }
+
+// フレーズの通称・略称。正規化した名前にキーが含まれれば読みを追加する。
+// 例: Two Apples は「ダブルアップル」「ダブアポ」でも探せる。
+const PHRASE_ALIASES: [string, string[]][] = [
+['twoapple', ['ダブルアップル', 'ダブアポ', 'ツーアップル']],
+['doubleapple', ['ダブルアップル', 'ダブアポ', 'ツーアップル']],
+['canemint', ['ケインミント', 'ケイン']],
+['peppermintshake', ['ペパーミントシェイク']],
+['gummint', ['ガムミント']],
+['icemint', ['アイスミント']],
+['lemonmint', ['レモンミント']],
+['whitepeach', ['シロモモ', 'ホワイトピーチ']],
+['honeymilk', ['ハニーミルク', 'ハチミツミルク']],
+]
 
 // 日本語の読み → 英語単語 の逆引き（複合クエリの分割用）
 const READING_TO_WORDS = new Map<string, string[]>()
@@ -245,6 +261,14 @@ japanese.add(r)
 for (const nk of nameReadingKeys(name)) japanese.add(r + nk)
 }
 for (const nk of nameReadingKeys(name)) japanese.add(nk)
+const normName = normalizeSearch(name)
+for (const [phrase, readings] of PHRASE_ALIASES) {
+if (!normName.includes(phrase)) continue
+for (const r of readings) {
+japanese.add(normalizeSearch(r))
+for (const br of brandReadings(brand)) japanese.add(br + normalizeSearch(r))
+}
+}
 // 日本語名そのもの（旬 SHUN 等）もキーにする
 japanese.add(normalizeSearch(name))
 japanese.add(normalizeSearch(brand))

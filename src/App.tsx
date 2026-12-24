@@ -901,15 +901,15 @@ function FlavorForm({ title, initial, onClose, onSave }: {
   const [remaining, setRemaining] = useState(
     initial ? String(openedRemaining(initial)) : '')
   // 候補は別シートではなく、入力欄のすぐ下に出す（キーボードに隠れにくい）。
-  const [focusedField, setFocusedField] = useState<'brand' | 'flavor' | null>(null)
-  const blurTimer = useRef<number | undefined>(undefined)
+  // フォーカスとは連動させない: キーボードを消しても候補は残り、そこから選べる。
+  // 消えるのは、候補を選んだとき・入力を空にしたとき・「閉じる」を押したときだけ。
+  const [suggestField, setSuggestField] = useState<'brand' | 'flavor' | null>(null)
   const flavorInputRef = useRef<HTMLInputElement>(null)
   const [unopened, setUnopened] = useState<{ gramsEach: number; count: number }[]>(
     initial ? unopenedSummary(initial) : [])
   const [freeSize, setFreeSize] = useState('')
 
   useEffect(() => { loadCatalog().then(({ entries }) => setCatalog(entries)) }, [])
-  useEffect(() => () => window.clearTimeout(blurTimer.current), [])
 
   const norm = (s: string) => s.toLowerCase().replace(/[\s\-_]/g, '')
   const brands = useMemo(() => [...new Set(catalog.map((c) => c.brand))].sort(), [catalog])
@@ -954,32 +954,33 @@ function FlavorForm({ title, initial, onClose, onSave }: {
   const sizeChips = selected?.sizes ?? []
 
   const openSuggestions = (field: 'brand' | 'flavor', el: HTMLInputElement) => {
-    window.clearTimeout(blurTimer.current)
-    setFocusedField(field)
+    setSuggestField(field)
     // キーボードが出たあとでも入力欄と候補が見える位置へ寄せる
     window.setTimeout(() => el.scrollIntoView({ block: 'center', behavior: 'smooth' }), 250)
   }
-  // 候補タップで blur が先に来ても候補が消えないよう、少し遅らせて閉じる
-  const closeSuggestionsSoon = () => {
-    window.clearTimeout(blurTimer.current)
-    blurTimer.current = window.setTimeout(() => setFocusedField(null), 200)
+  // 入力中は候補を出し続け、入力を空にしたら閉じる（再度タップすれば開く）
+  const changeBrand = (v: string) => {
+    setBrand(v)
+    setSuggestField(v.trim() ? 'brand' : null)
+  }
+  const changeName = (v: string) => {
+    setName(v)
+    setSuggestField(v.trim() ? 'flavor' : null)
   }
   const chooseBrand = (b: string) => {
-    window.clearTimeout(blurTimer.current)
     setBrand(b)
     // 別ブランドのフレーバー名が残っていたら消して、選び直しやすくする
     if (name && !catalog.some((c) => norm(c.brand) === norm(b) && norm(c.name) === norm(name))) {
       setName('')
     }
-    setFocusedField('flavor')
+    setSuggestField('flavor')
     window.setTimeout(() => flavorInputRef.current?.focus(), 50)
   }
   const chooseFlavor = (c: CatalogEntry) => {
-    window.clearTimeout(blurTimer.current)
     setBrand(c.brand)
     setName(c.name)
     setLeaf(c.leaf)
-    setFocusedField(null)
+    setSuggestField(null)
     flavorInputRef.current?.blur()
   }
 
@@ -1017,15 +1018,19 @@ function FlavorForm({ title, initial, onClose, onSave }: {
         value={brand}
         autoComplete="off" autoCorrect="off" autoCapitalize="characters" spellCheck={false}
         enterKeyHint="next"
-        onChange={(e) => setBrand(e.target.value)}
+        onChange={(e) => changeBrand(e.target.value)}
         onFocus={(e) => openSuggestions('brand', e.currentTarget)}
-        onBlur={closeSuggestionsSoon}
+        onClick={(e) => openSuggestions('brand', e.currentTarget)}
         onKeyDown={(e) => {
           if (e.key === 'Enter') { e.preventDefault(); flavorInputRef.current?.focus() }
         }}
       />
-      {focusedField === 'brand' && brandSuggestions.length > 0 && (
+      {suggestField === 'brand' && brandSuggestions.length > 0 && (
         <ul className="suggest-list">
+          <li className="suggest-head">
+            <span>ブランド候補</span>
+            <button type="button" className="suggest-close" onClick={() => setSuggestField(null)}>閉じる</button>
+          </li>
           {brandSuggestions.map((b) => (
             <li key={b}>
               <button type="button" onClick={() => chooseBrand(b)}>
@@ -1045,15 +1050,19 @@ function FlavorForm({ title, initial, onClose, onSave }: {
         value={name}
         autoComplete="off" autoCorrect="off" autoCapitalize="words" spellCheck={false}
         enterKeyHint="done"
-        onChange={(e) => setName(e.target.value)}
+        onChange={(e) => changeName(e.target.value)}
         onFocus={(e) => openSuggestions('flavor', e.currentTarget)}
-        onBlur={closeSuggestionsSoon}
+        onClick={(e) => openSuggestions('flavor', e.currentTarget)}
         onKeyDown={(e) => {
           if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur() }
         }}
       />
-      {focusedField === 'flavor' && flavorSuggestions.length > 0 && (
+      {suggestField === 'flavor' && flavorSuggestions.length > 0 && (
         <ul className="suggest-list">
+          <li className="suggest-head">
+            <span>フレーバー候補</span>
+            <button type="button" className="suggest-close" onClick={() => setSuggestField(null)}>閉じる</button>
+          </li>
           {flavorSuggestions.map((c) => (
             <li key={`${c.brand}-${c.name}`}>
               <button type="button" onClick={() => chooseFlavor(c)}>
