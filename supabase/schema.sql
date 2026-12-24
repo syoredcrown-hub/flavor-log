@@ -10,6 +10,9 @@ create table if not exists public.user_state (
 
 alter table public.user_state enable row level security;
 
+-- ログイン済みユーザーにテーブルの利用権限を与える（行の制限は下のポリシーで行う）
+grant select, insert, update, delete on public.user_state to authenticated;
+
 -- 本人の行だけ読み書きできる
 drop policy if exists "own state select" on public.user_state;
 create policy "own state select" on public.user_state

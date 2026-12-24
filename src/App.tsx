@@ -64,9 +64,10 @@ function Tupper({ flavor, capacity, low }: { flavor: Flavor; capacity: number; l
         />
         <div className="tupper-gloss" />
         <div className="tupper-label">
+          <div className="tupper-brand">{flavor.brand}</div>
           <div className="tupper-name">{flavor.name}</div>
-          <div className="tupper-grams">{remaining}<span>g</span></div>
         </div>
+        <div className="tupper-grams">{remaining}<span>g</span></div>
         {unopened > 0 && <div className="tupper-badge">未開封{unopened}</div>}
         {low && <div className="tupper-low">残り少</div>}
       </div>
