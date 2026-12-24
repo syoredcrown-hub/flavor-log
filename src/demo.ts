@@ -64,6 +64,9 @@ export function demoState(): AppState {
       { id: uid(), kind: 'hagal', name: '星型' },
     ],
     history: [],
-    settings: { lowStockThreshold: 15, containerCapacity: 100 },
+    settings: {
+      lowStockThreshold: 15, containerCapacity: 100,
+      ownedHagals: ['Oblako Phunnel M', 'Solaris Bowl'],
+    },
   }
 }

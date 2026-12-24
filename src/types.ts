@@ -70,6 +70,8 @@ export interface Settings {
   containerCapacity: number
   // 匿名集計への協力（初期OFF）。旧データには無い場合があるので optional
   statsOptIn?: boolean
+  // 持っているハガル（ボウル）の名前一覧。旧データには無い場合があるので optional
+  ownedHagals?: string[]
 }
 
 export interface AppState {
@@ -87,7 +89,7 @@ export const emptyState = (): AppState => ({
   plans: [],
   presets: [],
   history: [],
-  settings: { lowStockThreshold: 15, containerCapacity: 100, statsOptIn: false },
+  settings: { lowStockThreshold: 15, containerCapacity: 100, statsOptIn: false, ownedHagals: [] },
 })
 
 export const uid = () =>

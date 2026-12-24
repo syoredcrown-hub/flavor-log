@@ -1402,6 +1402,22 @@ function sortedPresets(state: AppState, kind: 'heat' | 'hagal'): Preset[] {
   })
 }
 
+// 持っているハガル（設定タブで登録）。旧データでは未設定＝空扱い。
+const ownedHagals = (state: AppState): string[] => state.settings.ownedHagals ?? []
+
+// 所有リストをよく使う順（回数→最近使った順→登録順）に並べる
+function sortedOwnedHagals(state: AppState): string[] {
+  const usage = presetUsage(state, 'hagal')
+  return ownedHagals(state)
+    .map((name, index) => ({ name, index }))
+    .sort((a, b) => {
+      const ua = usage.get(a.name) ?? { count: 0, last: 0 }
+      const ub = usage.get(b.name) ?? { count: 0, last: 0 }
+      return ub.count - ua.count || ub.last - ua.last || a.index - b.index
+    })
+    .map((x) => x.name)
+}
+
 const kanaFold = (s: string) =>
   s.toLowerCase().replace(/[ぁ-ん]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0x60))
 
@@ -1413,48 +1429,118 @@ function PresetPicker({ label, kind, value, state, update, onChange }: {
   const [expanded, setExpanded] = useState(false)
   const [newName, setNewName] = useState('')
   const [showBowlPicker, setShowBowlPicker] = useState(false)
+  const [showOther, setShowOther] = useState(false)
   const all = sortedPresets(state, kind)
   const filtered = all.filter((p) => kanaFold(p.name).includes(kanaFold(query)))
   const shown = expanded || query ? filtered : filtered.slice(0, 8)
+
+  // ハガルは設定タブの「持っているハガル」を主候補にする
+  const owned = kind === 'hagal' ? sortedOwnedHagals(state) : []
+  const hasOwned = owned.length > 0
+  const filteredOwned = owned.filter((name) => kanaFold(name).includes(kanaFold(query)))
+  const shownOwned = expanded || query ? filteredOwned : filteredOwned.slice(0, 8)
+
+  const tagChips = (
+    <div className="chip-row">
+      {shown.map((p) => (
+        <button key={p.id} className={value === p.name ? 'chip on' : 'chip'}
+          onClick={() => onChange(value === p.name ? '' : p.name)}>{p.name}</button>
+      ))}
+      {!expanded && !query && filtered.length > 8 && (
+        <button className="chip" onClick={() => setExpanded(true)}>もっと見る（残り{filtered.length - 8}件）</button>
+      )}
+    </div>
+  )
+
+  const manualRow = (
+    <div className="row-gap">
+      <input className="text-input grow" placeholder={`新しい${label}を登録`} value={newName}
+        onChange={(e) => setNewName(e.target.value)} />
+      <button className="ghost-btn" disabled={!newName.trim()} onClick={() => {
+        const name = newName.trim()
+        if (!all.some((p) => p.name === name)) {
+          update((s) => ({ ...s, presets: [...s.presets, { id: uid(), kind, name }] }))
+        }
+        onChange(name)
+        setNewName('')
+      }}>登録して選ぶ</button>
+    </div>
+  )
+
+  // 所有リスト外の値（過去記録の再利用など）が入っているときの案内
+  const outsideNote = kind === 'hagal' && value && !owned.includes(value) && (
+    <p className="muted">「{value}」は所有リスト外です。
+      <button className="mini-btn" onClick={() =>
+        update(
+          (s) => ({
+            ...s,
+            settings: { ...s.settings, ownedHagals: [...ownedHagals(s), value] },
+          }),
+          '持っているハガルに追加しました',
+        )
+      }>所有リストに追加</button>
+    </p>
+  )
+
+  const unregisteredNote = value && !all.some((p) => p.name === value) && !owned.includes(value) && (
+    <p className="muted">「{value}」（未登録）
+      <button className="mini-btn" onClick={() =>
+        update((s) => ({ ...s, presets: [...s.presets, { id: uid(), kind, name: value }] }), '登録しました')
+      }>登録する</button>
+    </p>
+  )
+
+  if (kind === 'hagal' && hasOwned) {
+    return (
+      <div>
+        <label className="field-label">{label}</label>
+        {owned.length > 8 && (
+          <input className="text-input" placeholder="持っているハガルを検索" value={query}
+            onChange={(e) => setQuery(e.target.value)} />
+        )}
+        <div className="chip-row">
+          {shownOwned.map((name) => (
+            <button key={name} className={value === name ? 'chip on' : 'chip'}
+              onClick={() => onChange(value === name ? '' : name)}>{name}</button>
+          ))}
+          {!expanded && !query && filteredOwned.length > 8 && (
+            <button className="chip" onClick={() => setExpanded(true)}>もっと見る（残り{filteredOwned.length - 8}件）</button>
+          )}
+        </div>
+        {outsideNote}
+        <button className="mini-btn" onClick={() => setShowOther((v) => !v)}>
+          {showOther ? '所有外の選択を閉じる' : '所有外のハガル（タグ・手入力）'}
+        </button>
+        {showOther && (
+          <>
+            {owned.length <= 8 && (
+              <input className="text-input" placeholder="登録済みタグを検索" value={query}
+                onChange={(e) => setQuery(e.target.value)} />
+            )}
+            {tagChips}
+            {manualRow}
+          </>
+        )}
+      </div>
+    )
+  }
 
   return (
     <div>
       <label className="field-label">{label}</label>
       {kind === 'hagal' && (
-        <button className="ghost-btn bowl-pick-btn" onClick={() => setShowBowlPicker(true)}>
-          メーカー・モデルから選ぶ{value ? `（現在: ${value}）` : ''}
-        </button>
+        <>
+          <p className="muted">設定タブで「持っているハガル」を登録すると、ここで自分のハガルから選べます。</p>
+          <button className="ghost-btn bowl-pick-btn" onClick={() => setShowBowlPicker(true)}>
+            メーカー・モデルから選ぶ{value ? `（現在: ${value}）` : ''}
+          </button>
+        </>
       )}
       <input className="text-input" placeholder={`${label}を検索`} value={query}
         onChange={(e) => setQuery(e.target.value)} />
-      <div className="chip-row">
-        {shown.map((p) => (
-          <button key={p.id} className={value === p.name ? 'chip on' : 'chip'}
-            onClick={() => onChange(value === p.name ? '' : p.name)}>{p.name}</button>
-        ))}
-        {!expanded && !query && filtered.length > 8 && (
-          <button className="chip" onClick={() => setExpanded(true)}>もっと見る（残り{filtered.length - 8}件）</button>
-        )}
-      </div>
-      {value && !all.some((p) => p.name === value) && (
-        <p className="muted">「{value}」（未登録）
-          <button className="mini-btn" onClick={() =>
-            update((s) => ({ ...s, presets: [...s.presets, { id: uid(), kind, name: value }] }), '登録しました')
-          }>登録する</button>
-        </p>
-      )}
-      <div className="row-gap">
-        <input className="text-input grow" placeholder={`新しい${label}を登録`} value={newName}
-          onChange={(e) => setNewName(e.target.value)} />
-        <button className="ghost-btn" disabled={!newName.trim()} onClick={() => {
-          const name = newName.trim()
-          if (!all.some((p) => p.name === name)) {
-            update((s) => ({ ...s, presets: [...s.presets, { id: uid(), kind, name }] }))
-          }
-          onChange(name)
-          setNewName('')
-        }}>登録して選ぶ</button>
-      </div>
+      {tagChips}
+      {unregisteredNote}
+      {manualRow}
       {showBowlPicker && (
         <BowlPickerSheet
           state={state} value={value}
@@ -1469,9 +1555,12 @@ function PresetPicker({ label, kind, value, state, update, onChange }: {
 // ハガルを「メーカー → モデル」の2段階で選ぶ候補ピッカー。
 // メーカー選択画面で検索すると、全メーカー横断でモデルを直接探せる。
 // よく使う・最近使ったメーカー／モデルを上位に出す。
-function BowlPickerSheet({ state, value, onClose, onPick }: {
+function BowlPickerSheet({ state, value, onClose, onPick, title = 'ハガルを選ぶ', registered = [] }: {
   state: AppState; value: string
   onClose: () => void; onPick: (name: string) => void
+  title?: string
+  // すでに所有リストにある名前（「登録済み」表示にして選べなくする）
+  registered?: string[]
 }) {
   const [maker, setMaker] = useState<string | null>(null)
   const [query, setQuery] = useState('')
@@ -1505,10 +1594,12 @@ function BowlPickerSheet({ state, value, onClose, onPick }: {
   const modelRow = (makerName: string, model: string | null, showMaker: boolean) => {
     const label = bowlLabel(makerName, model ?? undefined)
     const used = usage.get(label)?.count ?? 0
+    const isRegistered = registered.includes(label)
     return (
       <li key={label}>
         <button
           className={value === label ? 'picker-row on' : 'picker-row'}
+          disabled={isRegistered}
           onClick={() => onPick(label)}
         >
           <span className="picker-row-main">
@@ -1516,6 +1607,7 @@ function BowlPickerSheet({ state, value, onClose, onPick }: {
             {showMaker && <small className="muted"> {makerName}</small>}
           </span>
           <span className="picker-row-meta">
+            {isRegistered && <span className="badge">登録済み</span>}
             {value === label && <span className="badge">選択中</span>}
             {used > 0 && <span className="muted">{used}回</span>}
           </span>
@@ -1556,7 +1648,7 @@ function BowlPickerSheet({ state, value, onClose, onPick }: {
     : null
 
   return (
-    <Sheet title="ハガルを選ぶ" onClose={onClose}>
+    <Sheet title={title} onClose={onClose}>
       {selectedMaker ? (
         <div className="picker-head">
           <button className="ghost-btn picker-back" onClick={() => { setMaker(null); setQuery('') }}>
@@ -1592,16 +1684,19 @@ function BowlPickerSheet({ state, value, onClose, onPick }: {
         <ul className="picker-list">
           {makers.map((m) => {
             const used = makerUsage(m.name).count
+            const isRegistered = m.models.length === 0 && registered.includes(m.name)
             return (
               <li key={m.name}>
                 <button
                   className={value === m.name ? 'picker-row on' : 'picker-row'}
+                  disabled={isRegistered}
                   onClick={() => (m.models.length > 0 ? (setMaker(m.name), setQuery('')) : onPick(m.name))}
                 >
                   <span className="picker-row-main">
                     <span className="picker-row-name">{m.name}</span>
                   </span>
                   <span className="picker-row-meta">
+                    {isRegistered && <span className="badge">登録済み</span>}
                     {value === m.name && <span className="badge">選択中</span>}
                     {used > 0 && <span className="muted">{used}回</span>}
                     {m.models.length > 0
@@ -2297,7 +2392,7 @@ function SettingsTab({ state, update, userId, demoMode }: {
       </div>
 
       <PresetManager title="ヒートマネジメントの登録" kind="heat" state={state} update={update} />
-      <PresetManager title="ハガルの登録" kind="hagal" state={state} update={update} />
+      <OwnedHagalManager state={state} update={update} />
 
       <h3>匿名集計</h3>
       <label className="toggle-row">
@@ -2337,6 +2432,84 @@ function SettingsTab({ state, update, userId, demoMode }: {
         }}>ログアウト</button>
       )}
     </section>
+  )
+}
+
+// 設定タブの「持っているハガル」。メーカー→モデルの2段階ピッカーか
+// 手入力で所有ボウルを登録し、記録フォームではこの一覧から選ぶ。
+function OwnedHagalManager({ state, update }: { state: AppState; update: Update }) {
+  const [showPicker, setShowPicker] = useState(false)
+  const [newName, setNewName] = useState('')
+  const owned = ownedHagals(state)
+  const usage = presetUsage(state, 'hagal')
+
+  const add = (raw: string) => {
+    const name = raw.trim()
+    if (!name || owned.includes(name)) return
+    update(
+      (s) => ({
+        ...s,
+        settings: { ...s.settings, ownedHagals: [...ownedHagals(s), name] },
+      }),
+      '持っているハガルに追加しました',
+    )
+  }
+
+  return (
+    <div>
+      <h3>持っているハガル</h3>
+      <p className="muted">自分のボウルを登録しておくと、記録のときにこの一覧から選べます。</p>
+      <button className="ghost-btn bowl-pick-btn" onClick={() => setShowPicker(true)}>
+        メーカー・モデルから追加
+      </button>
+      <div className="row-gap">
+        <input className="text-input grow" placeholder="手入力で追加（例: Oblako Phunnel M）" value={newName}
+          onChange={(e) => setNewName(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && newName.trim()) { add(newName); setNewName('') }
+          }} />
+        <button className="secondary-btn" disabled={!newName.trim()} onClick={() => {
+          add(newName)
+          setNewName('')
+        }}>追加</button>
+      </div>
+      {owned.length > 0 ? (
+        <ul className="preset-list">
+          {owned.map((name) => {
+            const u = usage.get(name)
+            return (
+              <li key={name}>
+                <span className="grow">
+                  {name}
+                  {u && <small className="muted"> {u.count}回 ・最終 {new Date(u.last).toLocaleDateString('ja-JP')}</small>}
+                </span>
+                <button className="ghost-btn danger" onClick={() =>
+                  update(
+                    (s) => ({
+                      ...s,
+                      settings: {
+                        ...s.settings,
+                        ownedHagals: ownedHagals(s).filter((x) => x !== name),
+                      },
+                    }),
+                    '削除しました', true,
+                  )
+                }>削除</button>
+              </li>
+            )
+          })}
+        </ul>
+      ) : (
+        <p className="muted">まだ登録がありません。メーカー・モデルから選ぶか、手入力で追加してください。</p>
+      )}
+      {showPicker && (
+        <BowlPickerSheet
+          state={state} value="" title="持っているハガルを追加" registered={owned}
+          onClose={() => setShowPicker(false)}
+          onPick={(name) => { add(name); setShowPicker(false) }}
+        />
+      )}
+    </div>
   )
 }
 
