@@ -948,7 +948,10 @@ function PresetPicker({ label, kind, value, state, update, onChange }: {
   )
 }
 
-interface DraftItem { flavorId: string; ratio: number }
+interface DraftItem { flavorId: string; grams: number }
+
+// 小数第1位まで表示し、整数なら小数点を省く（7.5 / 50）
+const fmtNum = (n: number) => String(round1(n))
 
 function RecordTab({ state, update, sort, setSort }: {
   state: AppState; update: Update; sort: SessionSort; setSort: (s: SessionSort) => void
@@ -1002,7 +1005,7 @@ function RecordTab({ state, update, sort, setSort }: {
           <div className="recent-row">
             {recent.map((s) => (
               <div key={s.id} className="recent-card">
-                <div className="recent-items">{s.items.map((i) => `${i.name} ${i.ratio}%`).join(' / ')}</div>
+                <div className="recent-items">{s.items.map((i) => `${i.name} ${fmtNum(i.grams)}g（${fmtNum(i.ratio)}%）`).join(' / ')}</div>
                 <div className="muted">{s.totalGrams}g{ s.rating ? ` ・★${s.rating}` : ''}</div>
                 <button className="secondary-btn" onClick={() => { setCreating(s); setShowForm(true) }}>もう一度</button>
               </div>
@@ -1044,7 +1047,7 @@ function RecordTab({ state, update, sort, setSort }: {
                   ...st, sessions: st.sessions.map((x) => x.id === s.id ? { ...x, favorite: !x.favorite } : x),
                 }))}>♥</button>
             </div>
-            <div>{s.items.map((i) => `${i.name} ${i.ratio}%（${i.grams}g）`).join(' / ')}</div>
+            <div>{s.items.map((i) => `${i.name} ${fmtNum(i.grams)}g（${fmtNum(i.ratio)}%）`).join(' / ')}</div>
             <div className="muted">合計 {s.totalGrams}g{s.deducted ? '' : ' ・在庫から引いていない'}</div>
             {(s.heat || s.hagal) && (
               <div className="chip-row">
@@ -1086,29 +1089,52 @@ function RecordTab({ state, update, sort, setSort }: {
   )
 }
 
+// 使用量gの直接入力欄。入力中は文字列のまま保持し、空欄や途中入力でも
+// 勝手に0へ戻らない。入力のたびに数値として反映する。
+function GramsInput({ value, onChange }: { value: number; onChange: (g: number) => void }) {
+  const [text, setText] = useState<string | null>(null)
+  return (
+    <input className="text-input grams-input" type="number" inputMode="decimal" step="0.1" min="0"
+      aria-label="使用量（g）"
+      value={text ?? String(value)}
+      onFocus={(e) => { setText(String(value)); e.target.select() }}
+      onChange={(e) => {
+        setText(e.target.value)
+        const n = Number(e.target.value)
+        if (e.target.value.trim() !== '' && Number.isFinite(n)) onChange(n)
+      }}
+      onBlur={() => setText(null)} />
+  )
+}
+
 function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
   state: AppState; update: Update; template: Session | null; isEdit: boolean
   onClose: () => void; onSave: (draft: Session, deduct: boolean) => void
 }) {
-  const [total, setTotal] = useState(template?.totalGrams ?? 15)
   const [items, setItems] = useState<DraftItem[]>(
-    template?.items.map((i) => ({ flavorId: i.flavorId, ratio: i.ratio })) ?? [])
+    template?.items.map((i) => ({ flavorId: i.flavorId, grams: i.grams })) ?? [])
   const [rating, setRating] = useState(template?.rating ?? 0)
   const [memo, setMemo] = useState(template?.memo ?? '')
   const [heat, setHeat] = useState(template?.heat ?? '')
   const [hagal, setHagal] = useState(template?.hagal ?? '')
   const [shortageChoice, setShortageChoice] = useState<'open' | 'change' | 'noduct' | null>(null)
 
-  const ratioSum = items.reduce((s, i) => s + i.ratio, 0)
-  const gramsOf = (ratio: number) => round1((total * ratio) / 100)
+  const total = round1(items.reduce((s, i) => s + i.grams, 0))
+  const ratioOf = (grams: number) => (total > 0 ? round1((grams / total) * 100) : 0)
   const shortages = items.map((i) => {
     const f = state.flavors.find((x) => x.id === i.flavorId)
-    const need = gramsOf(i.ratio)
+    const need = round1(i.grams)
     const have = f ? openedRemaining(f) : 0
     return { item: i, flavor: f, need, have, short: need > have }
   }).filter((x) => x.short)
 
-  const canSave = items.length > 0 && total > 0 && ratioSum === 100
+  const canSave = items.length > 0 && total > 0 && items.every((i) => i.grams > 0)
+
+  // 合計を指定して、現在の比率のまま各フレーバーへ配分し直す
+  const scaleToTotal = (target: number) => {
+    if (total <= 0) return
+    setItems(items.map((i) => ({ ...i, grams: round1((i.grams / total) * target) })))
+  }
 
   const doSave = (deduct: boolean) => {
     onSave({
@@ -1118,7 +1144,7 @@ function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
         const f = state.flavors.find((x) => x.id === i.flavorId)
         return {
           flavorId: i.flavorId, brand: f?.brand ?? '', name: f?.name ?? '(削除済み)',
-          ratio: i.ratio, grams: gramsOf(i.ratio),
+          ratio: ratioOf(i.grams), grams: round1(i.grams),
         }
       }),
     }, deduct)
@@ -1153,27 +1179,21 @@ function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
 
   return (
     <Sheet title={isEdit ? '記録を編集' : template ? 'もう一度作る' : 'ミックスを記録'} onClose={onClose}>
-      <label className="field-label">総使用量（g）</label>
-      <div className="chip-row">
-        {[12, 15, 18].map((g) => (
-          <button key={g} className={total === g ? 'chip big-chip on' : 'chip big-chip'} onClick={() => setTotal(g)}>{g}g</button>
-        ))}
-        <input className="text-input small-input" type="number" inputMode="decimal" value={total}
-          onChange={(e) => setTotal(Number(e.target.value) || 0)} />
-      </div>
-
-      <label className="field-label">フレーバーと比率（合計 {ratioSum}%）</label>
+      <label className="field-label">フレーバーと使用量</label>
       {items.map((item, idx) => {
         const f = state.flavors.find((x) => x.id === item.flavorId)
+        const setGrams = (g: number) =>
+          setItems(items.map((x, i) => i === idx ? { ...x, grams: Math.max(0, round1(g)) } : x))
         return (
           <div key={idx} className="mix-row">
             <span className="grow">{f ? `${f.name}` : '(削除済み)'}<small className="muted"> {f?.brand}</small></span>
-            <button className="mini-btn" onClick={() =>
-              setItems(items.map((x, i) => i === idx ? { ...x, ratio: Math.max(0, x.ratio - 5) } : x))}>−</button>
-            <span className="ratio">{item.ratio}%</span>
-            <button className="mini-btn" onClick={() =>
-              setItems(items.map((x, i) => i === idx ? { ...x, ratio: Math.min(100, x.ratio + 5) } : x))}>＋</button>
-            <span className="muted">{gramsOf(item.ratio)}g</span>
+            <button className="mini-btn" aria-label="0.5g減らす"
+              onClick={() => setGrams(item.grams - 0.5)}>−</button>
+            <GramsInput value={item.grams} onChange={setGrams} />
+            <span>g</span>
+            <button className="mini-btn" aria-label="0.5g増やす"
+              onClick={() => setGrams(item.grams + 0.5)}>＋</button>
+            <span className="muted ratio">（{fmtNum(ratioOf(item.grams))}%）</span>
             <button className="mini-btn" aria-label="外す"
               onClick={() => setItems(items.filter((_, i) => i !== idx))}>✕</button>
           </div>
@@ -1181,15 +1201,23 @@ function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
       })}
       <select className="select full" value="" onChange={(e) => {
         if (!e.target.value) return
-        const rest = Math.max(0, 100 - ratioSum)
-        setItems([...items, { flavorId: e.target.value, ratio: items.length === 0 ? 100 : rest }])
+        setItems([...items, { flavorId: e.target.value, grams: items.length === 0 ? 15 : 5 }])
       }}>
         <option value="">＋ フレーバーを追加</option>
         {state.flavors.filter((f) => !items.some((i) => i.flavorId === f.id)).map((f) => (
           <option key={f.id} value={f.id}>{f.brand} {f.name}（残り{openedRemaining(f)}g）</option>
         ))}
       </select>
-      {ratioSum !== 100 && items.length > 0 && <p className="warn">比率の合計を100%にしてください（現在 {ratioSum}%）</p>}
+
+      <label className="field-label">合計 {fmtNum(total)}g</label>
+      {items.length > 0 && (
+        <div className="chip-row">
+          {[12, 15, 18].map((g) => (
+            <button key={g} className={total === g ? 'chip big-chip on' : 'chip big-chip'}
+              onClick={() => scaleToTotal(g)}>合計{g}gに合わせる</button>
+          ))}
+        </div>
+      )}
 
       <PresetPicker label="ヒートマネジメント" kind="heat" value={heat} state={state} update={update} onChange={setHeat} />
       <PresetPicker label="ハガル" kind="hagal" value={hagal} state={state} update={update} onChange={setHagal} />
