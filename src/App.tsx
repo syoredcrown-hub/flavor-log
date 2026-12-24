@@ -74,6 +74,54 @@ function Tupper({ flavor, capacity, low }: { flavor: Flavor; capacity: number; l
   )
 }
 
+const TAB_ICONS: Record<Tab, React.ReactNode> = {
+  stock: (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M4 8.5h16M5.5 8.5v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-9" />
+      <rect x="3" y="4.5" width="18" height="4" rx="1.6" />
+      <path d="M5.5 15.5c2-1.2 4 .8 6.5 0s4.5.6 6.5-.4" />
+    </svg>
+  ),
+  record: (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M6 3.5h12a1 1 0 0 1 1 1v15a1 1 0 0 1-1 1H6z" />
+      <path d="M6 3.5v17M9.5 8.5h6M9.5 12.5h6" />
+    </svg>
+  ),
+  shopping: (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M5 8h14l-1.2 11a2 2 0 0 1-2 1.8H8.2a2 2 0 0 1-2-1.8L5 8Z" />
+      <path d="M8.5 10V6.5a3.5 3.5 0 0 1 7 0V10" />
+    </svg>
+  ),
+  settings: (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="3.2" />
+      <path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" />
+    </svg>
+  ),
+}
+
+function EmptyCard({ title, text, actionLabel, onAction }: {
+  title: string; text: string; actionLabel?: string; onAction?: () => void
+}) {
+  return (
+    <div className="empty-card">
+      <div className="empty-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M4 8.5h16M5.5 8.5v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-9" />
+          <rect x="3" y="4.5" width="18" height="4" rx="1.6" />
+        </svg>
+      </div>
+      <p className="empty-title">{title}</p>
+      <p className="empty-text">{text}</p>
+      {actionLabel && onAction && (
+        <button className="primary-btn small empty-action" onClick={onAction}>{actionLabel}</button>
+      )}
+    </div>
+  )
+}
+
 function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   return (
     <div className="sheet-backdrop" onClick={onClose}>
@@ -264,7 +312,7 @@ export default function App() {
             key={t}
             className={tab === t && !detail ? 'tab active' : 'tab'}
             onClick={() => { setTab(t); setDetailId(null) }}
-          >{label}</button>
+          ><span className="tab-icon">{TAB_ICONS[t]}</span><span>{label}</span></button>
         ))}
       </nav>
     </div>
@@ -324,7 +372,19 @@ function StockTab({ state, update, view, setView, sort, setSort, onOpen }: {
       </div>
 
       {flavors.length === 0 && (
-        <p className="empty">まだフレーバーがありません。「＋ 登録」から追加してください。</p>
+        state.flavors.length === 0 ? (
+          <EmptyCard
+            title="棚はまだ空っぽです"
+            text="持っているフレーバーを登録すると、タッパーの棚に並んで残量がひと目で分かります。未開封のストックも一緒に登録できます。"
+            actionLabel="＋ フレーバーを登録"
+            onAction={() => setShowRegister(true)}
+          />
+        ) : (
+          <EmptyCard
+            title="見つかりませんでした"
+            text={`「${query}」に合うフレーバーはありません。検索のことばを変えてみてください。`}
+          />
+        )
       )}
 
       {view === 'shelf' ? (
@@ -961,7 +1021,12 @@ function RecordTab({ state, update, sort, setSort }: {
         <button className="primary-btn small" onClick={() => { setCreating(null); setEditing(null); setShowForm(true) }}>＋ 記録</button>
       </div>
 
-      {sessions.length === 0 && <p className="empty">まだ記録がありません。</p>}
+      {sessions.length === 0 && (
+        <EmptyCard
+          title="まだ記録がありません"
+          text="吸ったミックスを記録すると、配合・ヒートマネジメント・ハガルを星評価と一緒に残せます。次に作るときは「もう一度」で再現できます。"
+        />
+      )}
       <ul className="session-list">
         {sessions.map((s) => (
           <li key={s.id} className="session-card">
@@ -1170,7 +1235,12 @@ function ShoppingTab({ state, update, onOpen }: {
   return (
     <section>
       <h3>購入予定</h3>
-      {state.plans.length === 0 && <p className="empty">購入予定はありません。</p>}
+      {state.plans.length === 0 && (
+        <EmptyCard
+          title="購入予定はありません"
+          text="フレーバーの詳細や下の「残りわずか候補」から、買い足したいものを予定に入れられます。"
+        />
+      )}
       <ul className="plan-list">
         {state.plans.map((p) => (
           <li key={p.id} className="plan-row">
@@ -1196,7 +1266,12 @@ function ShoppingTab({ state, update, onOpen }: {
       </ul>
 
       <h3>残りわずか候補</h3>
-      {low.length === 0 && <p className="empty">残りわずかのフレーバーはありません。</p>}
+      {low.length === 0 && (
+        <EmptyCard
+          title="残りわずかのフレーバーはありません"
+          text={`残量が${state.settings.lowStockThreshold}g以下で未開封ストックもないフレーバーが、ここに候補として出ます。`}
+        />
+      )}
       <ul className="flavor-list">
         {low.map((f) => (
           <li key={f.id} className="flavor-row">
