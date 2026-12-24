@@ -91,6 +91,7 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
   border-color: var(--accent);
 }
 .text-input.grow { width: auto; }
+.bulk-textarea { resize: vertical; line-height: 1.6; margin: 10px 0; }
 .big-input { font-size: 28px; font-weight: 700; text-align: center; }
 .small-input {
   width: 84px; padding: 8px 10px; border: 1.5px solid #cfdfdd; border-radius: 10px;

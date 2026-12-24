@@ -328,6 +328,7 @@ function StockTab({ state, update, view, setView, sort, setSort, onOpen }: {
 }) {
   const [query, setQuery] = useState('')
   const [showRegister, setShowRegister] = useState(false)
+  const [showBulk, setShowBulk] = useState(false)
   const flavors = useMemo(() => {
     const q = query.trim().toLowerCase()
     const list = state.flavors.filter((f) =>
@@ -369,6 +370,7 @@ function StockTab({ state, update, view, setView, sort, setSort, onOpen }: {
           <option value="recent">最近使った順</option>
           <option value="manual">手動</option>
         </select>
+        <button className="secondary-btn" onClick={() => setShowBulk(true)}>まとめて登録</button>
         <button className="primary-btn small" onClick={() => setShowRegister(true)}>＋ 登録</button>
       </div>
 
@@ -446,7 +448,105 @@ function StockTab({ state, update, view, setView, sort, setSort, onOpen }: {
           }}
         />
       )}
+
+      {showBulk && (
+        <BulkRegisterSheet
+          state={state}
+          update={update}
+          onClose={() => setShowBulk(false)}
+        />
+      )}
     </section>
+  )
+}
+
+// 1行「ブランド, フレーバー名」を複数行まとめて登録する。
+// 同じ行が複数あれば、その数だけ開封中容器を持つ1フレーバーになる。
+// 残量は0g（あとで本人が直す）、葉はブロンド初期値。
+function BulkRegisterSheet({ state, update, onClose }: {
+  state: AppState; update: Update; onClose: () => void
+}) {
+  const [text, setText] = useState('')
+
+  const parsed = useMemo(() => {
+    const groups = new Map<string, { brand: string; name: string; count: number }>()
+    let invalid = 0
+    for (const line of text.split(/\r?\n/)) {
+      if (!line.trim()) continue
+      const parts = line.split(/[,，\t]/)
+      const brand = (parts[0] ?? '').trim()
+      const name = parts.slice(1).join(', ').trim()
+      if (!brand || !name) { invalid++; continue }
+      const key = `${brand.toLowerCase()}\n${name.toLowerCase()}`
+      const ex = groups.get(key)
+      if (ex) ex.count++
+      else groups.set(key, { brand, name, count: 1 })
+    }
+    const existing = new Set(state.flavors.map(
+      (f) => `${f.brand.trim().toLowerCase()}\n${f.name.trim().toLowerCase()}`))
+    const items = [...groups.entries()].map(([key, v]) => ({ ...v, dup: existing.has(key) }))
+    return {
+      items,
+      fresh: items.filter((i) => !i.dup),
+      dupCount: items.filter((i) => i.dup).length,
+      invalid,
+    }
+  }, [text, state.flavors])
+
+  const save = () => {
+    const { fresh, dupCount, invalid } = parsed
+    const notes: string[] = []
+    if (dupCount > 0) notes.push(`登録済み${dupCount}件はスキップ`)
+    if (invalid > 0) notes.push(`読み取れない${invalid}行はスキップ`)
+    const msg = fresh.length > 0
+      ? `${fresh.length}件登録しました${notes.length ? `（${notes.join('、')}）` : ''}`
+      : `登録できるものがありませんでした${notes.length ? `（${notes.join('、')}）` : ''}`
+    update((s) => {
+      if (fresh.length === 0) return s
+      const now = Date.now()
+      const added: Flavor[] = fresh.map((i, idx) => ({
+        id: uid(),
+        brand: i.brand,
+        name: i.name,
+        leaf: 'blonde' as Leaf,
+        containers: Array.from({ length: i.count }, () => ({
+          id: uid(), gramsEach: 50, remaining: 0, opened: true,
+        })),
+        sortOrder: s.flavors.length + idx,
+        createdAt: now,
+        updatedAt: now,
+      }))
+      return { ...s, flavors: [...s.flavors, ...added] }
+    }, msg, fresh.length > 0)
+    onClose()
+  }
+
+  return (
+    <Sheet title="まとめて登録" onClose={onClose}>
+      <p className="muted">
+        1行に「ブランド, フレーバー名」の形で貼り付けてください。
+        同じ行が複数あれば、その数だけ容器があるものとして登録します。
+        残量は0gで登録されるので、あとで直してください。
+      </p>
+      <textarea
+        className="text-input bulk-textarea"
+        rows={10}
+        placeholder={'DOZAJ, Jasmine\nMALAKI, White Peach\nAL FAKHER, Mint'}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        autoFocus
+      />
+      {text.trim() && (
+        <p className="muted">
+          {parsed.fresh.length}件を登録します
+          {parsed.dupCount > 0 && `（登録済み${parsed.dupCount}件はスキップ）`}
+          {parsed.invalid > 0 && `（読み取れない${parsed.invalid}行はスキップ）`}
+        </p>
+      )}
+      <button className="primary-btn" onClick={save} disabled={!text.trim()}>
+        登録する
+      </button>
+    </Sheet>
   )
 }
 
