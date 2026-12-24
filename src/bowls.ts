@@ -1,7 +1,10 @@
 // ハガル（ボウル）のメーカー・モデル候補。
 // 出典: ボウル一覧.txt（2026-12-24作成）に、海外シーシャ専門店
 // （thehookahlab.com / iconhookah.com / shisha-dome.de 等）のボウルカテゴリで
-// 確認したモデル名を追加（2026-12-24拡充）。色違い・釉薬違いはモデルとして数えない。
+// 確認したモデル名を追加（2026-12-24拡充）。さらに国内専門店
+// （fru-tas.com のボウルカテゴリ129商品、shisha-marukiya.com のボウルカテゴリ）
+// で流通を確認したメーカー・モデルを追加（2026-12-24国内流通分）。
+// 色違い・釉薬違いはモデルとして数えない。
 // モデルが分からないブランドは models を空にし、メーカー名だけで選べる。
 export interface BowlMaker {
   name: string
@@ -16,6 +19,7 @@ export const BOWL_MAKERS: BowlMaker[] = [
       'Trio Phunnel', 'Solo Phunnel', 'Solo Classic', 'Killer', 'Stone',
       'Stone Phunnel', 'Stone Classic', 'Turkish', 'Classic', 'Tradi M',
       'Fake', '×Doosha', '×Doosha Killer', '×Hooligan', '×Bonche',
+      'Egypt', 'Turk', 'Solo Killer',
     ],
   },
   {
@@ -96,7 +100,7 @@ export const BOWL_MAKERS: BowlMaker[] = [
       'Dead Predator', 'Dead Dragon', 'Dead Mummy', 'Future Dragon',
       'Future Predator', 'Shot', 'Shot Predator', 'Shot Mummy', 'Shot Dragon',
       'Russian', 'Russian FF', 'Arabia', 'Killer Dragon', 'Killer Mummy',
-      'Killer Uroboros',
+      'Killer Uroboros', 'Turkish Vintage',
     ],
   },
   {
@@ -198,7 +202,7 @@ export const BOWL_MAKERS: BowlMaker[] = [
       'Shroom', 'Copa', 'Chess Tradi', 'Baba Bowl Pro',
     ],
   },
-  { name: 'Hype', models: ['Barrel', 'Turkish'] },
+  { name: 'Hype', models: ['Barrel', 'Turkish', '×HookahPlace Turkish Dark'] },
   {
     name: 'KS Appo',
     models: ['Silko', 'Player', 'Patron', 'Tornado', 'Bro Fortuna'],
@@ -230,22 +234,57 @@ export const BOWL_MAKERS: BowlMaker[] = [
   { name: 'YKAP', models: ['Phunnel', 'Turkish', 'Classic'] },
   { name: 'Conceptic Design', models: ['3D-15', '3D-17'] },
   { name: 'Big Maks', models: ['King', 'Wave Phunnel'] },
+  // 国内専門店（FRU+TAS / マルキヤ）で流通確認したブランド
+  { name: 'Amotion', models: ['Dot'] },
+  { name: 'ONMO', models: ['Primis'] },
+  { name: 'Gusto', models: ['Turkish', 'Rook', 'Killer'] },
+  {
+    name: 'Kyria Bowl',
+    models: [
+      'Japan Limited Serial Killer Angular', 'Japan Limited Serial Killer Basic',
+      'Japan Limited Mezcla', 'Japan Limited Confluo',
+      'Japan Limited Phunnel 2.0', 'Japan Limited Basic 2.0',
+    ],
+  },
+  {
+    name: 'THICC Bowl',
+    models: [
+      'Skala Killer', 'Stena+ Phunnel', 'Stena+ Killer', 'Thicc+ Phunnel',
+      'Thicc+ Killer', 'Thicc+ Scala', 'Elegance',
+    ],
+  },
+  { name: 'DEUS', models: ['Bowl'] },
+  { name: 'MAXX', models: ['Phunnel'] },
+  { name: 'Mexanika Smoke', models: ['MS Killer', 'Phunnel'] },
+  {
+    name: 'Mit Luxury Bowl',
+    models: ['Umay', 'DarkStar V2', 'SupPrime', 'Antik', 'Phunnel', 'Mitovation V2'],
+  },
+  {
+    name: 'Forma',
+    models: ['Turkish', 'Killer M', 'Antique', 'Vulcan', 'Phunnel'],
+  },
+  { name: 'Everest Bowl', models: [] },
+  { name: '守ボウル', models: [] },
   // モデル未登録のブランド（メーカー名だけで選べる）
   { name: 'Acte', models: [] },
   { name: 'Alchimik', models: [] },
-  { name: 'Amfora', models: [] },
-  { name: 'GrynBowl', models: [] },
+  { name: 'Amfora', models: ['Design', 'Shot', 'Scarab'] },
+  { name: 'GrynBowl', models: ['Turka Mummy'] },
   { name: 'Moonrave', models: [] },
   { name: 'Panda', models: [] },
   { name: 'RS Bowls', models: [] },
-  { name: 'Serp', models: [] },
-  { name: 'ShiCarver', models: [] },
+  { name: 'Serp Bowl', models: ['V1', 'V2', 'V3', 'Compact', 'Edge', 'Edge Compact'] },
+  { name: 'ShiCarver', models: ['Grand Theft Auto Vice City'] },
   { name: 'SkyHookah', models: [] },
   { name: 'Target', models: [] },
   { name: 'Temple of Shisha', models: [] },
   { name: "Trofimoff's", models: [] },
-  { name: 'Vandenberg', models: [] },
-  { name: 'Vega', models: [] },
+  { name: 'Vandenberg', models: ['V1 Phunnel', 'V3', 'V3C'] },
+  {
+    name: 'Vega',
+    models: ['Sigma', 'Helios Turkish', 'Omicron Turkish', '×Satyr Leaf', '×Satyr Mayaki Sakhalin'],
+  },
   { name: 'X Bowl', models: [] },
   // 日本系
   { name: 'Tokyo Shisha', models: ['Double Apple Bowl'] },
