@@ -113,8 +113,9 @@ export const CATALOG_SNAPSHOT: CatalogEntry[] = [
     .map((name): CatalogEntry => ({ brand: 'ELEMENT', name, leaf: 'dark', sizes: S(40, 200) })),
 ]
 
-// shishadex（https://shishadex.com/database/）の認可済み銘柄を同梱した
-// public/catalog.json（2026-12-24取得、73ブランド・3,228フレーバー）。
+// shishadex（https://shishadex.com/database/）の認可済み銘柄に、
+// ノンニコチンのDeCloud・FRU+TASだけを例外的に加えて同梱した
+// public/catalog.json（2026-12-24取得、75ブランド・3,348フレーバー）。
 // 登録フォームを開いたときだけ遅延読み込みし、読めなかった場合は
 // 上のスナップショットにフォールバックする。
 // 形式: { brands: [[ブランド, [[フレーバー名, [[内容量g, 認可価格円], ...], 葉種], ...]], ...] }
