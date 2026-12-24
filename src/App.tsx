@@ -1605,6 +1605,119 @@ function GramsInput({ value, onChange }: { value: number; onChange: (g: number) 
   )
 }
 
+// ミックス記録用：在庫フレーバーを「メーカー → フレーバー」の2段階で選ぶ。
+// メーカー選択画面で検索すると、全メーカー横断でフレーバーを直接探せる。
+function FlavorPickerSheet({ flavors, addedIds, onClose, onPick }: {
+  flavors: Flavor[]; addedIds: Set<string>
+  onClose: () => void; onPick: (f: Flavor) => void
+}) {
+  const [brand, setBrand] = useState<string | null>(null)
+  const [query, setQuery] = useState('')
+  const q = query.trim().toLowerCase()
+
+  const brands = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const f of flavors) counts.set(f.brand, (counts.get(f.brand) ?? 0) + 1)
+    return [...counts.entries()]
+      .map(([name, count]) => ({
+        name,
+        count,
+        allAdded: flavors.filter((f) => f.brand === name).every((f) => addedIds.has(f.id)),
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name))
+  }, [flavors, addedIds])
+
+  const flavorRow = (f: Flavor, showBrand: boolean) => {
+    const added = addedIds.has(f.id)
+    const unopened = unopenedSummary(f).reduce((s, u) => s + u.count, 0)
+    return (
+      <li key={f.id}>
+        <button className="picker-row" disabled={added} onClick={() => onPick(f)}>
+          <span className="picker-row-main">
+            <span className="picker-row-name">{f.name}</span>
+            {showBrand && <small className="muted"> {f.brand}</small>}
+          </span>
+          <span className="picker-row-meta">
+            {added
+              ? <span className="badge">追加済み</span>
+              : <>
+                  <span className="muted">残り{fmtNum(openedRemaining(f))}g</span>
+                  {unopened > 0 && <span className="badge">未開封{unopened}</span>}
+                </>}
+          </span>
+        </button>
+      </li>
+    )
+  }
+
+  // 表示するフレーバー一覧（メーカー選択中はそのメーカー内、検索中は全メーカー横断）
+  const listedFlavors = brand
+    ? flavors
+        .filter((f) => f.brand === brand && (!q || f.name.toLowerCase().includes(q)))
+        .sort((a, b) => a.name.localeCompare(b.name))
+    : q
+      ? flavors
+          .filter((f) => `${f.brand} ${f.name}`.toLowerCase().includes(q))
+          .sort((a, b) => a.brand.localeCompare(b.brand) || a.name.localeCompare(b.name))
+      : null
+
+  return (
+    <Sheet title="フレーバーを追加" onClose={onClose}>
+      {brand ? (
+        <div className="picker-head">
+          <button className="ghost-btn picker-back" onClick={() => { setBrand(null); setQuery('') }}>
+            ‹ メーカーに戻る
+          </button>
+          <span className="picker-brand">
+            <span className="brand-tab-dot" style={{ background: brandColor(brand) }} />
+            {brand}
+          </span>
+        </div>
+      ) : (
+        <p className="muted picker-guide">まずメーカーを選んでください。検索すると全メーカーから直接探せます。</p>
+      )}
+      <input
+        className="text-input" type="search" inputMode="search"
+        placeholder={brand ? `${brand} のフレーバーを検索` : 'フレーバー名・メーカー名で検索'}
+        value={query} onChange={(e) => setQuery(e.target.value)}
+      />
+      {listedFlavors ? (
+        listedFlavors.length > 0 ? (
+          <ul className="picker-list">
+            {listedFlavors.map((f) => flavorRow(f, !brand))}
+          </ul>
+        ) : (
+          <p className="muted picker-empty">該当するフレーバーがありません。</p>
+        )
+      ) : brands.length > 0 ? (
+        <ul className="picker-list">
+          {brands.map((b) => (
+            <li key={b.name}>
+              <button
+                className="picker-row" disabled={b.allAdded}
+                onClick={() => { setBrand(b.name); setQuery('') }}
+              >
+                <span className="picker-row-main">
+                  <span className="brand-tab-dot" style={{ background: brandColor(b.name) }} />
+                  <span className="picker-row-name">{b.name}</span>
+                </span>
+                <span className="picker-row-meta">
+                  {b.allAdded
+                    ? <span className="badge">追加済み</span>
+                    : <span className="brand-tab-count">{b.count}</span>}
+                  <span className="picker-chevron" aria-hidden="true">›</span>
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="muted picker-empty">在庫にフレーバーが登録されていません。先に在庫タブで登録してください。</p>
+      )}
+    </Sheet>
+  )
+}
+
 function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
   state: AppState; update: Update; template: Session | null; isEdit: boolean
   onClose: () => void; onSave: (draft: Session, deduct: boolean) => void
@@ -1616,6 +1729,7 @@ function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
   const [heat, setHeat] = useState(template?.heat ?? '')
   const [hagal, setHagal] = useState(template?.hagal ?? '')
   const [shortageChoice, setShortageChoice] = useState<'open' | 'change' | 'noduct' | null>(null)
+  const [showPicker, setShowPicker] = useState(false)
 
   const total = round1(items.reduce((s, i) => s + i.grams, 0))
   const ratioOf = (grams: number) => (total > 0 ? round1((grams / total) * 100) : 0)
@@ -1697,15 +1811,20 @@ function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
           </div>
         )
       })}
-      <select className="select full" value="" onChange={(e) => {
-        if (!e.target.value) return
-        setItems([...items, { flavorId: e.target.value, grams: items.length === 0 ? 15 : 5 }])
-      }}>
-        <option value="">＋ フレーバーを追加</option>
-        {state.flavors.filter((f) => !items.some((i) => i.flavorId === f.id)).map((f) => (
-          <option key={f.id} value={f.id}>{f.brand} {f.name}（残り{openedRemaining(f)}g）</option>
-        ))}
-      </select>
+      <button className="secondary-btn add-flavor-btn" onClick={() => setShowPicker(true)}>
+        ＋ フレーバーを追加
+      </button>
+      {showPicker && (
+        <FlavorPickerSheet
+          flavors={state.flavors}
+          addedIds={new Set(items.map((i) => i.flavorId))}
+          onClose={() => setShowPicker(false)}
+          onPick={(f) => {
+            setItems([...items, { flavorId: f.id, grams: items.length === 0 ? 15 : 5 }])
+            setShowPicker(false)
+          }}
+        />
+      )}
 
       <label className="field-label">合計 {fmtNum(total)}g</label>
       {items.length > 0 && (
