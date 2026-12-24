@@ -1302,6 +1302,28 @@ function ShoppingTab({ state, update, onOpen }: {
   )
 }
 
+// 数値設定の入力欄。入力中は文字列のまま保持し、空欄や途中入力でも
+// 勝手に初期値へ戻らない。確定（フォーカスを外す／Enter）で保存する。
+function NumberSetting({ value, min, onCommit }: {
+  value: number; min: number; onCommit: (v: number) => void
+}) {
+  const [text, setText] = useState<string | null>(null)
+  const commit = () => {
+    if (text === null) return
+    const n = Number(text)
+    if (text.trim() !== '' && Number.isFinite(n)) onCommit(Math.max(min, n))
+    setText(null)
+  }
+  return (
+    <input type="number" inputMode="numeric" className="text-input small-input"
+      value={text ?? String(value)}
+      onFocus={(e) => { setText(String(value)); e.target.select() }}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} />
+  )
+}
+
 function SettingsTab({ state, update, userId, demoMode }: {
   state: AppState; update: Update; userId: string | null; demoMode: boolean
 }) {
@@ -1312,16 +1334,16 @@ function SettingsTab({ state, update, userId, demoMode }: {
     <section>
       <h3>残りわずかの基準</h3>
       <div className="row-gap">
-        <input type="number" className="text-input small-input" value={state.settings.lowStockThreshold}
-          onChange={(e) => setSetting('lowStockThreshold', Math.max(0, Number(e.target.value) || 0))} />
+        <NumberSetting value={state.settings.lowStockThreshold} min={0}
+          onCommit={(v) => setSetting('lowStockThreshold', v)} />
         <span>g以下（未開封がないとき）で「残り少」</span>
       </div>
 
       <h3>表示</h3>
       <div className="row-gap">
         <span>棚の中身の高さの分母（容器の満量）</span>
-        <input type="number" className="text-input small-input" value={state.settings.containerCapacity}
-          onChange={(e) => setSetting('containerCapacity', Math.max(1, Number(e.target.value) || 100))} />
+        <NumberSetting value={state.settings.containerCapacity} min={1}
+          onCommit={(v) => setSetting('containerCapacity', v)} />
         <span>g</span>
       </div>
 
