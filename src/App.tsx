@@ -465,61 +465,98 @@ function StockTab({ state, update, view, setView, sort, setSort, onOpen }: {
 // 1行「ブランド, フレーバー名」を複数行まとめて登録する。
 // 同じ行が複数あれば、その数だけ開封中容器を持つ1フレーバーになる。
 // 残量は0g（あとで本人が直す）、葉はブロンド初期値。
+// 3つ目に「未開封50g」と書くと未開封容器を1個追加する（同じ行の数だけ箱が増える）。
+// 登録済みフレーバーへの未開封指定はスキップせず、既存に箱を追加する。
 function BulkRegisterSheet({ state, update, onClose }: {
   state: AppState; update: Update; onClose: () => void
 }) {
   const [text, setText] = useState('')
 
   const parsed = useMemo(() => {
-    const groups = new Map<string, { brand: string; name: string; count: number }>()
+    const groups = new Map<string, {
+      brand: string; name: string; openedCount: number; unopened: number[]
+    }>()
     let invalid = 0
     for (const line of text.split(/\r?\n/)) {
       if (!line.trim()) continue
-      const parts = line.split(/[,，\t]/)
-      const brand = (parts[0] ?? '').trim()
-      const name = parts.slice(1).join(', ').trim()
-      if (!brand || !name) { invalid++; continue }
+      const parts = line.split(/[,，\t]/).map((s) => s.trim())
+      const brand = parts[0] ?? ''
+      let nameParts = parts.slice(1)
+      let unopenedGrams: number | null = null
+      const last = nameParts[nameParts.length - 1] ?? ''
+      const m = last.match(/^未開封\s*(\d+(?:\.\d+)?)\s*g?$/i)
+      if (m && nameParts.length >= 2) {
+        unopenedGrams = Number(m[1])
+        nameParts = nameParts.slice(0, -1)
+      }
+      const name = nameParts.join(', ').trim()
+      if (!brand || !name || (unopenedGrams !== null && !(unopenedGrams > 0))) {
+        invalid++; continue
+      }
       const key = `${brand.toLowerCase()}\n${name.toLowerCase()}`
-      const ex = groups.get(key)
-      if (ex) ex.count++
-      else groups.set(key, { brand, name, count: 1 })
+      const ex = groups.get(key) ?? { brand, name, openedCount: 0, unopened: [] }
+      if (unopenedGrams !== null) ex.unopened.push(unopenedGrams)
+      else ex.openedCount++
+      groups.set(key, ex)
     }
-    const existing = new Set(state.flavors.map(
-      (f) => `${f.brand.trim().toLowerCase()}\n${f.name.trim().toLowerCase()}`))
-    const items = [...groups.entries()].map(([key, v]) => ({ ...v, dup: existing.has(key) }))
-    return {
-      items,
-      fresh: items.filter((i) => !i.dup),
-      dupCount: items.filter((i) => i.dup).length,
-      invalid,
-    }
+    const existing = new Map(state.flavors.map(
+      (f) => [`${f.brand.trim().toLowerCase()}\n${f.name.trim().toLowerCase()}`, f.id]))
+    const items = [...groups.entries()].map(([key, v]) => ({
+      ...v, key, existingId: existing.get(key) ?? null,
+    }))
+    const fresh = items.filter((i) => !i.existingId)
+    const additions = items.filter((i) => i.existingId && i.unopened.length > 0)
+    // 登録済みで未開封指定のない行（開封中として書かれた分）はスキップ
+    const skipCount = items.filter((i) => i.existingId && i.openedCount > 0).length
+    const unopenedBoxes = items.reduce((s, i) => s + i.unopened.length, 0)
+    return { items, fresh, additions, skipCount, unopenedBoxes, invalid }
   }, [text, state.flavors])
 
   const save = () => {
-    const { fresh, dupCount, invalid } = parsed
+    const { fresh, additions, skipCount, unopenedBoxes, invalid } = parsed
     const notes: string[] = []
-    if (dupCount > 0) notes.push(`登録済み${dupCount}件はスキップ`)
+    if (unopenedBoxes > 0) notes.push(`未開封${unopenedBoxes}箱を追加`)
+    if (skipCount > 0) notes.push(`登録済み${skipCount}件はスキップ`)
     if (invalid > 0) notes.push(`読み取れない${invalid}行はスキップ`)
-    const msg = fresh.length > 0
-      ? `${fresh.length}件登録しました${notes.length ? `（${notes.join('、')}）` : ''}`
+    const didSomething = fresh.length > 0 || additions.length > 0
+    const msg = didSomething
+      ? `新規${fresh.length}件登録しました${notes.length ? `（${notes.join('、')}）` : ''}`
       : `登録できるものがありませんでした${notes.length ? `（${notes.join('、')}）` : ''}`
     update((s) => {
-      if (fresh.length === 0) return s
+      if (!didSomething) return s
       const now = Date.now()
+      const addById = new Map(additions.map((i) => [i.existingId!, i.unopened]))
+      const flavors = s.flavors.map((f) => {
+        const boxes = addById.get(f.id)
+        if (!boxes) return f
+        return {
+          ...f,
+          containers: [
+            ...f.containers,
+            ...boxes.map((g) => ({ id: uid(), gramsEach: g, remaining: g, opened: false })),
+          ],
+          updatedAt: now,
+        }
+      })
       const added: Flavor[] = fresh.map((i, idx) => ({
         id: uid(),
         brand: i.brand,
         name: i.name,
         leaf: 'blonde' as Leaf,
-        containers: Array.from({ length: i.count }, () => ({
-          id: uid(), gramsEach: 50, remaining: 0, opened: true,
-        })),
+        containers: [
+          ...Array.from({ length: i.openedCount }, () => ({
+            id: uid(), gramsEach: 50, remaining: 0, opened: true,
+          })),
+          ...i.unopened.map((g) => ({
+            id: uid(), gramsEach: g, remaining: g, opened: false,
+          })),
+        ],
         sortOrder: s.flavors.length + idx,
         createdAt: now,
         updatedAt: now,
       }))
-      return { ...s, flavors: [...s.flavors, ...added] }
-    }, msg, fresh.length > 0)
+      return { ...s, flavors: [...flavors, ...added] }
+    }, msg, didSomething)
     onClose()
   }
 
@@ -529,19 +566,22 @@ function BulkRegisterSheet({ state, update, onClose }: {
         1行に「ブランド, フレーバー名」の形で貼り付けてください。
         同じ行が複数あれば、その数だけ容器があるものとして登録します。
         残量は0gで登録されるので、あとで直してください。
+        未開封の箱は「ブランド, フレーバー名, 未開封50g」と書くと、
+        登録済みのフレーバーにも箱を追加できます。
       </p>
       <textarea
         className="text-input bulk-textarea"
         rows={10}
-        placeholder={'DOZAJ, Jasmine\nMALAKI, White Peach\nAL FAKHER, Mint'}
+        placeholder={'DOZAJ, Jasmine\nMALAKI, White Peach\nBANG BANG, English Man, 未開封50g'}
         value={text}
         onChange={(e) => setText(e.target.value)}
         autoFocus
       />
       {text.trim() && (
         <p className="muted">
-          {parsed.fresh.length}件を登録します
-          {parsed.dupCount > 0 && `（登録済み${parsed.dupCount}件はスキップ）`}
+          新規{parsed.fresh.length}件を登録します
+          {parsed.unopenedBoxes > 0 && `（未開封${parsed.unopenedBoxes}箱を追加）`}
+          {parsed.skipCount > 0 && `（登録済み${parsed.skipCount}件はスキップ）`}
           {parsed.invalid > 0 && `（読み取れない${parsed.invalid}行はスキップ）`}
         </p>
       )}
