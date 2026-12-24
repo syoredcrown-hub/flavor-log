@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { AppState, Flavor, Leaf, Preset, PurchasePlan, Session } from './types'
 import {
   emptyState, isLowStock, openedRemaining, round1, uid, unopenedBoxes, unopenedSummary,
@@ -2437,9 +2437,14 @@ function SettingsTab({ state, update, userId, demoMode }: {
 
 // 設定タブの「持っているハガル」。メーカー→モデルの2段階ピッカーか
 // 手入力で所有ボウルを登録し、記録フォームではこの一覧から選ぶ。
+// 登録後も名前を編集できる（手入力の書き換え／ピッカーからの選び直し）。
+// 名前を変えても過去の記録に保存されたハガル名はそのまま残る。
 function OwnedHagalManager({ state, update }: { state: AppState; update: Update }) {
   const [showPicker, setShowPicker] = useState(false)
   const [newName, setNewName] = useState('')
+  const [editing, setEditing] = useState<string | null>(null)
+  const [editText, setEditText] = useState('')
+  const [showEditPicker, setShowEditPicker] = useState(false)
   const owned = ownedHagals(state)
   const usage = presetUsage(state, 'hagal')
 
@@ -2455,10 +2460,31 @@ function OwnedHagalManager({ state, update }: { state: AppState; update: Update 
     )
   }
 
+  const rename = (oldName: string, raw: string) => {
+    const name = raw.trim()
+    setShowEditPicker(false)
+    if (!name || name === oldName) { setEditing(null); return }
+    if (owned.includes(name)) {
+      alert('同じ名前のハガルがすでに登録されています')
+      return
+    }
+    update(
+      (s) => ({
+        ...s,
+        settings: {
+          ...s.settings,
+          ownedHagals: ownedHagals(s).map((x) => (x === oldName ? name : x)),
+        },
+      }),
+      '名前を変えました', true,
+    )
+    setEditing(null)
+  }
+
   return (
     <div>
       <h3>持っているハガル</h3>
-      <p className="muted">自分のボウルを登録しておくと、記録のときにこの一覧から選べます。</p>
+      <p className="muted">自分のボウルを登録しておくと、記録のときにこの一覧から選べます。名前はあとから「編集」で変えられます（過去の記録の名前はそのまま残ります）。</p>
       <button className="ghost-btn bowl-pick-btn" onClick={() => setShowPicker(true)}>
         メーカー・モデルから追加
       </button>
@@ -2478,11 +2504,15 @@ function OwnedHagalManager({ state, update }: { state: AppState; update: Update 
           {owned.map((name) => {
             const u = usage.get(name)
             return (
-              <li key={name}>
+              <Fragment key={name}>
+              <li>
                 <span className="grow">
                   {name}
                   {u && <small className="muted"> {u.count}回 ・最終 {new Date(u.last).toLocaleDateString('ja-JP')}</small>}
                 </span>
+                <button className="ghost-btn" onClick={() => {
+                  if (editing === name) { setEditing(null) } else { setEditing(name); setEditText(name) }
+                }}>{editing === name ? '閉じる' : '編集'}</button>
                 <button className="ghost-btn danger" onClick={() =>
                   update(
                     (s) => ({
@@ -2496,6 +2526,25 @@ function OwnedHagalManager({ state, update }: { state: AppState; update: Update 
                   )
                 }>削除</button>
               </li>
+              {editing === name && (
+                <li>
+                  <div className="grow">
+                    <div className="row-gap">
+                      <input className="text-input grow" value={editText} autoFocus
+                        placeholder="新しい名前（例: Oblako Phunnel M）"
+                        onChange={(e) => setEditText(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === 'Enter') rename(name, editText) }} />
+                      <button className="secondary-btn" disabled={!editText.trim()}
+                        onClick={() => rename(name, editText)}>保存</button>
+                      <button className="ghost-btn" onClick={() => setEditing(null)}>キャンセル</button>
+                    </div>
+                    <button className="mini-btn" onClick={() => setShowEditPicker(true)}>
+                      メーカー・モデルから選び直す
+                    </button>
+                  </div>
+                </li>
+              )}
+              </Fragment>
             )
           })}
         </ul>
@@ -2507,6 +2556,14 @@ function OwnedHagalManager({ state, update }: { state: AppState; update: Update 
           state={state} value="" title="持っているハガルを追加" registered={owned}
           onClose={() => setShowPicker(false)}
           onPick={(name) => { add(name); setShowPicker(false) }}
+        />
+      )}
+      {showEditPicker && editing && (
+        <BowlPickerSheet
+          state={state} value={editing} title="メーカー・モデルから選び直す"
+          registered={owned.filter((x) => x !== editing)}
+          onClose={() => setShowEditPicker(false)}
+          onPick={(name) => rename(editing, name)}
         />
       )}
     </div>
