@@ -4,6 +4,7 @@ import {
   emptyState, isLowStock, openedRemaining, round1, uid, unopenedBoxes, unopenedSummary,
 } from './types'
 import { brandAbbr, brandColor, loadCatalog, type CatalogEntry } from './catalog'
+import { BOWL_MAKERS, bowlLabel } from './bowls'
 import { demoState } from './demo'
 import {
   fetchStatsEvents, insertStatsEvents, loadRemoteState, saveRemoteState,
@@ -1411,6 +1412,7 @@ function PresetPicker({ label, kind, value, state, update, onChange }: {
   const [query, setQuery] = useState('')
   const [expanded, setExpanded] = useState(false)
   const [newName, setNewName] = useState('')
+  const [showBowlPicker, setShowBowlPicker] = useState(false)
   const all = sortedPresets(state, kind)
   const filtered = all.filter((p) => kanaFold(p.name).includes(kanaFold(query)))
   const shown = expanded || query ? filtered : filtered.slice(0, 8)
@@ -1418,6 +1420,11 @@ function PresetPicker({ label, kind, value, state, update, onChange }: {
   return (
     <div>
       <label className="field-label">{label}</label>
+      {kind === 'hagal' && (
+        <button className="ghost-btn bowl-pick-btn" onClick={() => setShowBowlPicker(true)}>
+          メーカー・モデルから選ぶ{value ? `（現在: ${value}）` : ''}
+        </button>
+      )}
       <input className="text-input" placeholder={`${label}を検索`} value={query}
         onChange={(e) => setQuery(e.target.value)} />
       <div className="chip-row">
@@ -1448,7 +1455,169 @@ function PresetPicker({ label, kind, value, state, update, onChange }: {
           setNewName('')
         }}>登録して選ぶ</button>
       </div>
+      {showBowlPicker && (
+        <BowlPickerSheet
+          state={state} value={value}
+          onClose={() => setShowBowlPicker(false)}
+          onPick={(name) => { onChange(name); setShowBowlPicker(false) }}
+        />
+      )}
     </div>
+  )
+}
+
+// ハガルを「メーカー → モデル」の2段階で選ぶ候補ピッカー。
+// メーカー選択画面で検索すると、全メーカー横断でモデルを直接探せる。
+// よく使う・最近使ったメーカー／モデルを上位に出す。
+function BowlPickerSheet({ state, value, onClose, onPick }: {
+  state: AppState; value: string
+  onClose: () => void; onPick: (name: string) => void
+}) {
+  const [maker, setMaker] = useState<string | null>(null)
+  const [query, setQuery] = useState('')
+  const q = kanaFold(query.trim())
+  const usage = presetUsage(state, 'hagal')
+
+  // メーカー単位の使用実績（メーカー名だけ／メーカー+モデル名の両方を数える）
+  const makerUsage = (name: string) => {
+    let count = 0
+    let last = 0
+    for (const [used, u] of usage) {
+      if (used === name || used.startsWith(`${name} `)) {
+        count += u.count
+        last = Math.max(last, u.last)
+      }
+    }
+    return { count, last }
+  }
+
+  const makers = useMemo(() =>
+    [...BOWL_MAKERS].sort((a, b) => {
+      const ua = makerUsage(a.name)
+      const ub = makerUsage(b.name)
+      return ub.count - ua.count || ub.last - ua.last || a.name.localeCompare(b.name)
+    }),
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  [state.sessions])
+
+  const selectedMaker = maker ? BOWL_MAKERS.find((m) => m.name === maker) : null
+
+  const modelRow = (makerName: string, model: string | null, showMaker: boolean) => {
+    const label = bowlLabel(makerName, model ?? undefined)
+    const used = usage.get(label)?.count ?? 0
+    return (
+      <li key={label}>
+        <button
+          className={value === label ? 'picker-row on' : 'picker-row'}
+          onClick={() => onPick(label)}
+        >
+          <span className="picker-row-main">
+            <span className="picker-row-name">{model ?? `${makerName}（モデル指定なし）`}</span>
+            {showMaker && <small className="muted"> {makerName}</small>}
+          </span>
+          <span className="picker-row-meta">
+            {value === label && <span className="badge">選択中</span>}
+            {used > 0 && <span className="muted">{used}回</span>}
+          </span>
+        </button>
+      </li>
+    )
+  }
+
+  // 2段階目: 選択中メーカーのモデル（よく使う順）
+  const listedModels = selectedMaker
+    ? selectedMaker.models
+        .filter((model) => !q || kanaFold(model).includes(q) || kanaFold(bowlLabel(selectedMaker.name, model)).includes(q))
+        .sort((a, b) => {
+          const ua = usage.get(bowlLabel(selectedMaker.name, a)) ?? { count: 0, last: 0 }
+          const ub = usage.get(bowlLabel(selectedMaker.name, b)) ?? { count: 0, last: 0 }
+          return ub.count - ua.count || ub.last - ua.last || a.localeCompare(b)
+        })
+    : null
+
+  // 1段階目で検索中: 全メーカー横断のモデル候補（メーカー名だけのブランドも含む）
+  const crossResults = !selectedMaker && q
+    ? BOWL_MAKERS.flatMap((m) => {
+        const rows: { maker: string; model: string | null }[] = []
+        if (m.models.length === 0) {
+          if (kanaFold(m.name).includes(q)) rows.push({ maker: m.name, model: null })
+        } else {
+          for (const model of m.models) {
+            if (kanaFold(`${m.name} ${model}`).includes(q)) rows.push({ maker: m.name, model })
+          }
+        }
+        return rows
+      }).sort((a, b) => {
+        const ua = usage.get(bowlLabel(a.maker, a.model ?? undefined)) ?? { count: 0, last: 0 }
+        const ub = usage.get(bowlLabel(b.maker, b.model ?? undefined)) ?? { count: 0, last: 0 }
+        return ub.count - ua.count || ub.last - ua.last
+          || a.maker.localeCompare(b.maker) || (a.model ?? '').localeCompare(b.model ?? '')
+      })
+    : null
+
+  return (
+    <Sheet title="ハガルを選ぶ" onClose={onClose}>
+      {selectedMaker ? (
+        <div className="picker-head">
+          <button className="ghost-btn picker-back" onClick={() => { setMaker(null); setQuery('') }}>
+            ‹ メーカーに戻る
+          </button>
+          <span className="picker-brand">{selectedMaker.name}</span>
+        </div>
+      ) : (
+        <p className="muted picker-guide">まずメーカーを選んでください。検索すると全メーカーから直接探せます。</p>
+      )}
+      <input
+        className="text-input" type="search" inputMode="search"
+        placeholder={selectedMaker ? `${selectedMaker.name} のモデルを検索` : 'メーカー名・モデル名で検索'}
+        value={query} onChange={(e) => setQuery(e.target.value)}
+      />
+      {selectedMaker && listedModels ? (
+        <ul className="picker-list">
+          {!q && modelRow(selectedMaker.name, null, false)}
+          {listedModels.map((model) => modelRow(selectedMaker.name, model, false))}
+          {listedModels.length === 0 && (
+            <li><p className="muted picker-empty">該当するモデルがありません。</p></li>
+          )}
+        </ul>
+      ) : crossResults ? (
+        crossResults.length > 0 ? (
+          <ul className="picker-list">
+            {crossResults.map((r) => modelRow(r.maker, r.model, true))}
+          </ul>
+        ) : (
+          <p className="muted picker-empty">該当するメーカー・モデルがありません。</p>
+        )
+      ) : (
+        <ul className="picker-list">
+          {makers.map((m) => {
+            const used = makerUsage(m.name).count
+            return (
+              <li key={m.name}>
+                <button
+                  className={value === m.name ? 'picker-row on' : 'picker-row'}
+                  onClick={() => (m.models.length > 0 ? (setMaker(m.name), setQuery('')) : onPick(m.name))}
+                >
+                  <span className="picker-row-main">
+                    <span className="picker-row-name">{m.name}</span>
+                  </span>
+                  <span className="picker-row-meta">
+                    {value === m.name && <span className="badge">選択中</span>}
+                    {used > 0 && <span className="muted">{used}回</span>}
+                    {m.models.length > 0
+                      ? <>
+                          <span className="brand-tab-count">{m.models.length}</span>
+                          <span className="picker-chevron" aria-hidden="true">›</span>
+                        </>
+                      : <span className="muted">メーカー名のみ</span>}
+                  </span>
+                </button>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </Sheet>
   )
 }
 

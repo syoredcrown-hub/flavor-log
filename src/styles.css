@@ -477,6 +477,8 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
   color: var(--ink); font-size: 17px;
 }
 .picker-row:active { background: var(--accent-soft); }
+.picker-row.on { background: var(--accent-soft); }
+.bowl-pick-btn { display: block; width: 100%; margin-bottom: 10px; padding: 12px; font-size: 16px; }
 .picker-row:disabled { opacity: 0.55; cursor: default; }
 .picker-row-main {
   display: inline-flex; align-items: center; gap: 8px; min-width: 0;
