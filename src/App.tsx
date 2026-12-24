@@ -5,6 +5,7 @@ import {
 } from './types'
 import { brandAbbr, brandColor, loadCatalog, type CatalogEntry } from './catalog'
 import { BOWL_MAKERS, bowlLabel } from './bowls'
+import { brandSearchRank, flavorSearchRank, matchesFlavorQuery } from './search'
 import { demoState } from './demo'
 import {
   fetchStatsEvents, insertStatsEvents, loadRemoteState, saveRemoteState,
@@ -593,10 +594,9 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
   // 選択中のブランドが無くなっていたら「すべて」として扱う
   const activeBrand = brandTabs.some((b) => b.name === brand) ? brand : ''
   const flavors = useMemo(() => {
-    const q = query.trim().toLowerCase()
     const list = state.flavors.filter((f) =>
       (!activeBrand || f.brand === activeBrand) &&
-      (!q || `${f.brand} ${f.name}`.toLowerCase().includes(q)))
+      matchesFlavorQuery(query, f.brand, f.name))
     const sorted = [...list]
     if (sort === 'brand') sorted.sort((a, b) => a.brand.localeCompare(b.brand) || a.name.localeCompare(b.name))
     if (sort === 'remaining') sorted.sort((a, b) => openedRemaining(a) - openedRemaining(b))
@@ -642,7 +642,7 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
         </div>
       )}
       <div className="toolbar">
-        <input className="text-input grow" placeholder="フレーバーを検索" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <input className="text-input grow" placeholder="フレーバーを検索（日本語でも可）" value={query} onChange={(e) => setQuery(e.target.value)} />
         <div className="seg">
           <button className={view === 'shelf' ? 'on' : ''} onClick={() => setView('shelf')}>棚</button>
           <button className={view === 'list' ? 'on' : ''} onClick={() => setView('list')}>リスト</button>
@@ -915,31 +915,41 @@ function FlavorForm({ title, initial, onClose, onSave }: {
   const brands = useMemo(() => [...new Set(catalog.map((c) => c.brand))].sort(), [catalog])
   const brandSuggestions = useMemo(() => {
     const q = norm(brand)
-    const list = q ? brands.filter((b) => norm(b).includes(q)) : brands
-    // 入力と完全一致する候補だけなら、もう確定済みなので出さない
+    // 英語でも日本語（カタカナ・ひらがな・通称の部分一致）でも探せる
+    const list = brand.trim()
+      ? brands
+          .map((b) => ({ b, rank: brandSearchRank(brand, b) }))
+          .filter((x) => x.rank !== Infinity)
+          .sort((a, b) => a.rank - b.rank || a.b.localeCompare(b.b))
+          .map((x) => x.b)
+      : brands
+    // 英語名と完全一致する候補だけなら、もう確定済みなので出さない
     if (list.length === 1 && norm(list[0]) === q) return []
     return list.slice(0, 30)
   }, [brands, brand])
   const flavorSuggestions = useMemo(() => {
     const q = norm(name)
-    const brandKey = norm(brand)
-    const matched = catalog.filter((c) =>
-      !q || norm(c.name).includes(q) || norm(`${c.brand}${c.name}`).includes(q))
-    // 選んだブランドのフレーバーを先に並べる
-    const sorted = [...matched].sort((a, b) => {
-      const aBrand = brandKey && norm(a.brand) === brandKey ? 0 : 1
-      const bBrand = brandKey && norm(b.brand) === brandKey ? 0 : 1
+    // ブランド欄が日本語入力でも、候補が1件に絞れればそのブランドとして扱う
+    const resolvedBrand = brands.find((b) => norm(b) === norm(brand))
+      ?? (brand.trim() && brandSuggestions.length === 1 ? brandSuggestions[0] : undefined)
+    const brandKey = norm(resolvedBrand ?? brand)
+    // 英語でも日本語（ミント→Mint、すいか→Watermelon 等）でも探せる
+    const matched = catalog
+      .map((c) => ({ c, rank: name.trim() ? flavorSearchRank(name, c.brand, c.name) : 0 }))
+      .filter((x) => x.rank !== Infinity)
+    // 選んだブランドのフレーバーを先に、次に一致の強さ順に並べる
+    const sorted = matched.sort((a, b) => {
+      const aBrand = brandKey && norm(a.c.brand) === brandKey ? 0 : 1
+      const bBrand = brandKey && norm(b.c.brand) === brandKey ? 0 : 1
       if (aBrand !== bBrand) return aBrand - bBrand
-      const aHead = q && norm(a.name).startsWith(q) ? 0 : 1
-      const bHead = q && norm(b.name).startsWith(q) ? 0 : 1
-      if (aHead !== bHead) return aHead - bHead
-      return a.brand.localeCompare(b.brand) || a.name.localeCompare(b.name)
-    })
+      if (a.rank !== b.rank) return a.rank - b.rank
+      return a.c.brand.localeCompare(b.c.brand) || a.c.name.localeCompare(b.c.name)
+    }).map((x) => x.c)
     // ブランド未選択・未入力のときは全件出さず、入力を促す
     if (!q && !brandKey) return []
     if (sorted.length === 1 && norm(sorted[0].name) === q && norm(sorted[0].brand) === brandKey) return []
     return sorted.slice(0, 50)
-  }, [catalog, brand, name])
+  }, [catalog, brand, name, brands, brandSuggestions])
   const selected = catalog.find((c) => norm(c.brand) === norm(brand) && norm(c.name) === norm(name))
   const sizeChips = selected?.sizes ?? []
 
@@ -1003,7 +1013,7 @@ function FlavorForm({ title, initial, onClose, onSave }: {
       <input
         id="flavor-brand"
         className="text-input"
-        placeholder="ブランド名を入力（候補が出ます）"
+        placeholder="ブランド名を入力（日本語でも候補が出ます）"
         value={brand}
         autoComplete="off" autoCorrect="off" autoCapitalize="characters" spellCheck={false}
         enterKeyHint="next"
@@ -1031,7 +1041,7 @@ function FlavorForm({ title, initial, onClose, onSave }: {
         id="flavor-name"
         ref={flavorInputRef}
         className="text-input"
-        placeholder="フレーバー名を入力（候補が出ます）"
+        placeholder="フレーバー名を入力（日本語でも候補が出ます）"
         value={name}
         autoComplete="off" autoCorrect="off" autoCapitalize="words" spellCheck={false}
         enterKeyHint="done"
@@ -1930,12 +1940,14 @@ function FlavorPickerSheet({ flavors, addedIds, onClose, onPick }: {
   // 表示するフレーバー一覧（メーカー選択中はそのメーカー内、検索中は全メーカー横断）
   const listedFlavors = brand
     ? flavors
-        .filter((f) => f.brand === brand && (!q || f.name.toLowerCase().includes(q)))
-        .sort((a, b) => a.name.localeCompare(b.name))
+        .filter((f) => f.brand === brand && matchesFlavorQuery(query, f.brand, f.name))
+        .sort((a, b) => flavorSearchRank(query, a.brand, a.name) - flavorSearchRank(query, b.brand, b.name)
+          || a.name.localeCompare(b.name))
     : q
       ? flavors
-          .filter((f) => `${f.brand} ${f.name}`.toLowerCase().includes(q))
-          .sort((a, b) => a.brand.localeCompare(b.brand) || a.name.localeCompare(b.name))
+          .filter((f) => matchesFlavorQuery(query, f.brand, f.name))
+          .sort((a, b) => flavorSearchRank(query, a.brand, a.name) - flavorSearchRank(query, b.brand, b.name)
+            || a.brand.localeCompare(b.brand) || a.name.localeCompare(b.name))
       : null
 
   return (
