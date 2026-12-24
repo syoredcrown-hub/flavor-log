@@ -171,11 +171,12 @@ export default function App() {
   }, [])
   const [stockView, setStockView] = useState<StockView>(prefs.stockView ?? 'shelf')
   const [stockSort, setStockSort] = useState<StockSort>(prefs.stockSort ?? 'brand')
+  const [stockBrand, setStockBrand] = useState<string>(prefs.stockBrand ?? '')
   const [sessionSort, setSessionSort] = useState<SessionSort>(prefs.sessionSort ?? 'new')
 
   useEffect(() => {
-    localStorage.setItem(LS_PREF, JSON.stringify({ stockView, stockSort, sessionSort }))
-  }, [stockView, stockSort, sessionSort])
+    localStorage.setItem(LS_PREF, JSON.stringify({ stockView, stockSort, stockBrand, sessionSort }))
+  }, [stockView, stockSort, stockBrand, sessionSort])
 
   // Supabase 認証
   useEffect(() => {
@@ -287,7 +288,8 @@ export default function App() {
         ) : tab === 'stock' ? (
           <StockTab
             state={state} update={update} view={stockView} setView={setStockView}
-            sort={stockSort} setSort={setStockSort} onOpen={setDetailId}
+            sort={stockSort} setSort={setStockSort}
+            brand={stockBrand} setBrand={setStockBrand} onOpen={setDetailId}
           />
         ) : tab === 'record' ? (
           <RecordTab state={state} update={update} sort={sessionSort} setSort={setSessionSort} />
@@ -322,24 +324,36 @@ export default function App() {
 
 type Update = (fn: (s: AppState) => AppState, toastMsg?: string, undoable?: boolean) => void
 
-function StockTab({ state, update, view, setView, sort, setSort, onOpen }: {
+function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand, onOpen }: {
   state: AppState; update: Update; view: StockView; setView: (v: StockView) => void
-  sort: StockSort; setSort: (s: StockSort) => void; onOpen: (id: string) => void
+  sort: StockSort; setSort: (s: StockSort) => void
+  brand: string; setBrand: (b: string) => void; onOpen: (id: string) => void
 }) {
   const [query, setQuery] = useState('')
   const [showRegister, setShowRegister] = useState(false)
   const [showBulk, setShowBulk] = useState(false)
+  // メーカーごとのタブ（名前順・件数付き）
+  const brandTabs = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const f of state.flavors) counts.set(f.brand, (counts.get(f.brand) ?? 0) + 1)
+    return [...counts.entries()]
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => a.name.localeCompare(b.name))
+  }, [state.flavors])
+  // 選択中のブランドが無くなっていたら「すべて」として扱う
+  const activeBrand = brandTabs.some((b) => b.name === brand) ? brand : ''
   const flavors = useMemo(() => {
     const q = query.trim().toLowerCase()
     const list = state.flavors.filter((f) =>
-      !q || `${f.brand} ${f.name}`.toLowerCase().includes(q))
+      (!activeBrand || f.brand === activeBrand) &&
+      (!q || `${f.brand} ${f.name}`.toLowerCase().includes(q)))
     const sorted = [...list]
     if (sort === 'brand') sorted.sort((a, b) => a.brand.localeCompare(b.brand) || a.name.localeCompare(b.name))
     if (sort === 'remaining') sorted.sort((a, b) => openedRemaining(a) - openedRemaining(b))
     if (sort === 'recent') sorted.sort((a, b) => b.updatedAt - a.updatedAt)
     if (sort === 'manual') sorted.sort((a, b) => a.sortOrder - b.sortOrder)
     return sorted
-  }, [state.flavors, query, sort])
+  }, [state.flavors, query, sort, activeBrand])
 
   const move = (id: string, dir: -1 | 1) => {
     update((s) => {
@@ -355,6 +369,28 @@ function StockTab({ state, update, view, setView, sort, setSort, onOpen }: {
 
   return (
     <section>
+      {brandTabs.length > 0 && (
+        <div className="brand-tabs" role="tablist" aria-label="メーカーで絞り込み">
+          <button
+            role="tab" aria-selected={activeBrand === ''}
+            className={`brand-tab${activeBrand === '' ? ' on' : ''}`}
+            onClick={() => setBrand('')}
+          >
+            すべて<span className="brand-tab-count">{state.flavors.length}</span>
+          </button>
+          {brandTabs.map((b) => (
+            <button
+              key={b.name}
+              role="tab" aria-selected={activeBrand === b.name}
+              className={`brand-tab${activeBrand === b.name ? ' on' : ''}`}
+              onClick={() => setBrand(b.name)}
+            >
+              <span className="brand-tab-dot" style={{ background: brandColor(b.name) }} />
+              {b.name}<span className="brand-tab-count">{b.count}</span>
+            </button>
+          ))}
+        </div>
+      )}
       <div className="toolbar">
         <input className="text-input grow" placeholder="フレーバーを検索" value={query} onChange={(e) => setQuery(e.target.value)} />
         <div className="seg">
@@ -387,7 +423,9 @@ function StockTab({ state, update, view, setView, sort, setSort, onOpen }: {
         ) : (
           <EmptyCard
             title="見つかりませんでした"
-            text={`「${query}」に合うフレーバーはありません。検索のことばを変えてみてください。`}
+            text={query
+              ? `「${query}」に合うフレーバーはありません。検索のことばを変えてみてください。`
+              : `${activeBrand} のフレーバーはまだありません。「すべて」タブで全体を見られます。`}
           />
         )
       )}
