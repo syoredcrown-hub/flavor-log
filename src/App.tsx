@@ -5,7 +5,10 @@ import {
 } from './types'
 import { brandAbbr, brandColor, loadCatalog, type CatalogEntry } from './catalog'
 import { demoState } from './demo'
-import { loadRemoteState, saveRemoteState, supabase, supabaseConfigured } from './supabase'
+import {
+  fetchStatsEvents, insertStatsEvents, loadRemoteState, saveRemoteState,
+  supabase, supabaseConfigured, type StatsEvent,
+} from './supabase'
 
 type Tab = 'stock' | 'record' | 'shopping' | 'settings'
 type StockView = 'list' | 'shelf'
@@ -535,7 +538,10 @@ export default function App() {
             brand={stockBrand} setBrand={setStockBrand} onOpen={setDetailId}
           />
         ) : tab === 'record' ? (
-          <RecordTab state={state} update={update} sort={sessionSort} setSort={setSessionSort} />
+          <RecordTab
+            state={state} update={update} sort={sessionSort} setSort={setSessionSort}
+            canSendStats={Boolean(userId) && !demoMode}
+          />
         ) : tab === 'shopping' ? (
           <ShoppingTab state={state} update={update} onOpen={setDetailId} />
         ) : (
@@ -1451,8 +1457,9 @@ interface DraftItem { flavorId: string; grams: number }
 // 小数第1位まで表示し、整数なら小数点を省く（7.5 / 50）
 const fmtNum = (n: number) => String(round1(n))
 
-function RecordTab({ state, update, sort, setSort }: {
+function RecordTab({ state, update, sort, setSort, canSendStats }: {
   state: AppState; update: Update; sort: SessionSort; setSort: (s: SessionSort) => void
+  canSendStats: boolean
 }) {
   const [editing, setEditing] = useState<Session | null>(null)
   const [creating, setCreating] = useState<Session | null>(null) // もう一度用テンプレート
@@ -1492,6 +1499,12 @@ function RecordTab({ state, update, sort, setSort }: {
         : [...s.sessions, draft]
       return { ...s, flavors, sessions }
     }, original ? '記録を更新しました' : '記録しました', true)
+    // 匿名集計に協力ONのときだけ、フレーバー名・ブランド・使用量・評価を送る。
+    // デモモード・未ログイン時は送らない。失敗しても記録自体には影響させない。
+    // 編集・削除との整合は取らず、ログとして蓄積する（人気集計の下準備）。
+    if (canSendStats && state.settings.statsOptIn) {
+      void insertStatsEvents(draft).catch(() => { /* 集計送信の失敗は無視 */ })
+    }
     setShowForm(false); setEditing(null); setCreating(null)
   }
 
@@ -2021,9 +2034,79 @@ function PasswordSetting() {
   )
 }
 
+// 管理者用の集計表示。stats_events は RLS で管理者だけが読めるため、
+// 一般ユーザーには空（またはエラー）が返り、その旨を表示する。
+function StatsViewer({ onClose }: { onClose: () => void }) {
+  const [rows, setRows] = useState<StatsEvent[] | null>(null)
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    let alive = true
+    fetchStatsEvents()
+      .then((data) => { if (alive) setRows(data) })
+      .catch(() => { if (alive) setFailed(true) })
+    return () => { alive = false }
+  }, [])
+
+  const aggregated = useMemo(() => {
+    const map = new Map<string, {
+      brand: string; name: string; count: number; grams: number
+      ratingSum: number; ratingCount: number
+    }>()
+    for (const r of rows ?? []) {
+      const key = `${r.brand}\u0000${r.flavor_name}`
+      const cur = map.get(key) ?? {
+        brand: r.brand, name: r.flavor_name, count: 0, grams: 0, ratingSum: 0, ratingCount: 0,
+      }
+      cur.count += 1
+      cur.grams = round1(cur.grams + (Number(r.grams) || 0))
+      if (r.rating > 0) { cur.ratingSum += r.rating; cur.ratingCount += 1 }
+      map.set(key, cur)
+    }
+    return [...map.values()].sort((a, b) => b.count - a.count || b.grams - a.grams)
+  }, [rows])
+
+  return (
+    <Sheet title="集計（管理者のみ）" onClose={onClose}>
+      {failed ? (
+        <p className="muted">集計を取得できませんでした。管理者のみ閲覧できます。</p>
+      ) : rows === null ? (
+        <p className="muted">読み込んでいます…</p>
+      ) : rows.length === 0 ? (
+        <p className="muted">
+          集計データがまだありません。管理者以外のアカウントでは表示されません
+          （管理者のみ閲覧できます）。
+        </p>
+      ) : (
+        <>
+          <p className="muted">
+            匿名ログ {rows.length}件 ・ {aggregated.length}フレーバー（回数が多い順）
+          </p>
+          <ul className="stats-list">
+            {aggregated.map((a) => (
+              <li key={`${a.brand}-${a.name}`} className="stats-row">
+                <span className="grow">
+                  <span className="stats-name">{a.name}</span>
+                  <small className="muted"> {a.brand}</small>
+                </span>
+                <span className="stats-num">{a.count}回</span>
+                <span className="stats-num">{fmtNum(a.grams)}g</span>
+                <span className="stats-num">
+                  {a.ratingCount > 0 ? `★${(a.ratingSum / a.ratingCount).toFixed(1)}` : '★—'}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </Sheet>
+  )
+}
+
 function SettingsTab({ state, update, userId, demoMode }: {
   state: AppState; update: Update; userId: string | null; demoMode: boolean
 }) {
+  const [showStats, setShowStats] = useState(false)
   const setSetting = (key: 'lowStockThreshold' | 'containerCapacity', value: number) =>
     update((s) => ({ ...s, settings: { ...s.settings, [key]: value } }))
 
@@ -2046,6 +2129,34 @@ function SettingsTab({ state, update, userId, demoMode }: {
 
       <PresetManager title="ヒートマネジメントの登録" kind="heat" state={state} update={update} />
       <PresetManager title="ハガルの登録" kind="hagal" state={state} update={update} />
+
+      <h3>匿名集計</h3>
+      <label className="toggle-row">
+        <span className="grow">匿名集計に協力する</span>
+        <input
+          type="checkbox" className="toggle-input"
+          checked={Boolean(state.settings.statsOptIn)}
+          onChange={(e) => {
+            const on = e.target.checked
+            update(
+              (s) => ({ ...s, settings: { ...s.settings, statsOptIn: on } }),
+              on ? '匿名集計への協力をONにしました' : '匿名集計への協力をOFFにしました',
+            )
+          }}
+        />
+        <span className="toggle-track" aria-hidden="true"><span className="toggle-thumb" /></span>
+      </label>
+      <p className="muted">
+        ONにすると、ミックス記録を保存したときに、記録したフレーバー名・ブランド・
+        使用量・評価だけを匿名で集計用に送ります。名前やメールアドレスは送りません。
+        集計結果は管理者だけが見て、他の利用者には表示されません。
+        {demoMode && 'デモモードでは送信されません。'}
+      </p>
+      <button className="secondary-btn" disabled={demoMode || !userId}
+        onClick={() => setShowStats(true)}>
+        集計を見る（管理者のみ）
+      </button>
+      {showStats && <StatsViewer onClose={() => setShowStats(false)} />}
 
       <h3>アカウント</h3>
       {demoMode && <p className="muted">デモモードです。データはこの端末の中だけに保存されます。</p>}

@@ -68,6 +68,8 @@ export interface HistoryEntry {
 export interface Settings {
   lowStockThreshold: number
   containerCapacity: number
+  // 匿名集計への協力（初期OFF）。旧データには無い場合があるので optional
+  statsOptIn?: boolean
 }
 
 export interface AppState {
@@ -85,7 +87,7 @@ export const emptyState = (): AppState => ({
   plans: [],
   presets: [],
   history: [],
-  settings: { lowStockThreshold: 15, containerCapacity: 100 },
+  settings: { lowStockThreshold: 15, containerCapacity: 100, statsOptIn: false },
 })
 
 export const uid = () =>

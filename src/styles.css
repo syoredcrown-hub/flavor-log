@@ -544,3 +544,39 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
   background: transparent; border: none; padding: 8px 10px;
   color: var(--accent); font-weight: 700; font-size: 14px; cursor: pointer;
 }
+
+/* 匿名集計トグル */
+.toggle-row {
+  display: flex; align-items: center; gap: 12px; margin: 10px 0;
+  padding: 14px 16px; background: var(--surface);
+  border: 1.5px solid var(--line); border-radius: 16px;
+  font-weight: 700; cursor: pointer;
+}
+.toggle-input { position: absolute; opacity: 0; pointer-events: none; }
+.toggle-track {
+  flex: 0 0 auto; width: 52px; height: 30px; border-radius: 999px;
+  background: #cfdfdd; position: relative; transition: background .18s ease;
+}
+.toggle-thumb {
+  position: absolute; top: 3px; left: 3px; width: 24px; height: 24px;
+  border-radius: 50%; background: #fff;
+  box-shadow: 0 1px 4px rgba(20, 70, 70, 0.25);
+  transition: transform .18s ease;
+}
+.toggle-input:checked + .toggle-track { background: var(--accent); }
+.toggle-input:checked + .toggle-track .toggle-thumb { transform: translateX(22px); }
+.toggle-input:focus-visible + .toggle-track {
+  outline: 2px solid rgba(18, 128, 122, 0.45); outline-offset: 2px;
+}
+
+/* 管理者用の集計表示 */
+.stats-list { list-style: none; margin: 10px 0; padding: 0; }
+.stats-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 4px; border-bottom: 1px solid var(--line);
+}
+.stats-name { font-weight: 700; }
+.stats-num {
+  flex: 0 0 auto; min-width: 52px; text-align: right;
+  font-variant-numeric: tabular-nums; color: var(--sub); font-size: 15px;
+}
