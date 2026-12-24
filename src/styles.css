@@ -591,6 +591,9 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
   font-variant-numeric: tabular-nums; color: var(--sub); font-size: 15px;
 }
 
+/* まとめて登録のファイル取り込みエラー */
+.bulk-file-error { color: #c2410c; font-size: 14px; }
+
 /* まとめて登録の照合プレビュー */
 .bulk-preview {
   list-style: none; margin: 10px 0; padding: 0;

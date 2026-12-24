@@ -759,25 +759,71 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
 // 容器・残量・記録はそのままに、接頭辞を外してカタログ表記にそろえる。
 // 修正後に同名になる既存フレーバーとは容器を統合する（bulkImport.ts）。
 function FlavorNameRepairNotice({ state, update }: { state: AppState; update: Update }) {
-  const [catalog, setCatalog] = useState<CatalogEntry[] | null>(null)
+  // 対象の検出はカタログ読み込みを待たずに即判定して案内を出す
   const preliminary = useMemo(() => summarizeFlavorNameRepairs(state, null), [state])
+  if (preliminary.repairs.length === 0) return null
+  return <FlavorNameRepairCard state={state} update={update} />
+}
+
+// 設定画面用: 常に確認ボタンを置き、対象があればその場で修正できる。
+function FlavorNameRepairCheck({ state, update }: { state: AppState; update: Update }) {
+  const [checked, setChecked] = useState(false)
+  const preliminary = useMemo(() => summarizeFlavorNameRepairs(state, null), [state])
+  return (
+    <div>
+      <h3>名前の修正</h3>
+      <p className="muted">
+        「開封済み:」などの接頭辞が名前に入ったまま登録されたフレーバーがないか確認します。
+      </p>
+      <button className="secondary-btn" onClick={() => setChecked(true)}>
+        名前の修正を確認
+      </button>
+      {checked && preliminary.repairs.length === 0 && (
+        <p className="muted">修正が必要な名前はありません。</p>
+      )}
+      {checked && preliminary.repairs.length > 0 && (
+        <FlavorNameRepairCard state={state} update={update} />
+      )}
+    </div>
+  )
+}
+
+function FlavorNameRepairCard({ state, update }: { state: AppState; update: Update }) {
+  const [catalog, setCatalog] = useState<CatalogEntry[] | null>(null)
+  const [repairing, setRepairing] = useState(false)
   useEffect(() => {
-    if (preliminary.repairs.length > 0 && !catalog) {
-      loadCatalog().then(({ entries }) => setCatalog(entries))
-    }
-  }, [preliminary.repairs.length, catalog])
+    let alive = true
+    loadCatalog()
+      .then(({ entries }) => { if (alive) setCatalog(entries) })
+      .catch(() => {})
+    return () => { alive = false }
+  }, [])
   const summary = useMemo(
     () => summarizeFlavorNameRepairs(state, catalog),
     [state, catalog],
   )
   if (summary.repairs.length === 0) return null
 
-  const repair = () => {
-    if (!catalog) return
-    const msg = summary.mergedCount > 0
-      ? `名前を修正しました（${summary.repairs.length}件、同名${summary.mergedCount}件は容器を統合）`
-      : `名前を修正しました（${summary.repairs.length}件）`
-    update((s) => repairFlavorNames(s, catalog).state, msg, true)
+  const repair = async () => {
+    if (repairing) return
+    setRepairing(true)
+    // カタログがまだなら読み込みを待つ。読めなくても接頭辞だけは外して直す
+    // （ボタンが「カタログ確認中…」のまま固まらないように）。
+    let entries = catalog
+    if (!entries) {
+      try {
+        entries = await Promise.race([
+          loadCatalog().then(({ entries: e }) => e),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000)),
+        ])
+      } catch { entries = null }
+    }
+    const result = repairFlavorNames(state, entries)
+    const msg = result.mergedCount > 0
+      ? `名前を修正しました（${result.repairs.length}件、同名${result.mergedCount}件は容器を統合）`
+      : `名前を修正しました（${result.repairs.length}件）`
+    update(() => result.state, msg, true)
+    setRepairing(false)
   }
 
   return (
@@ -803,8 +849,8 @@ function FlavorNameRepairNotice({ state, update }: { state: AppState; update: Up
           </li>
         ))}
       </ul>
-      <button className="primary-btn small" onClick={repair} disabled={!catalog}>
-        {catalog ? '名前を修正する' : 'カタログ確認中…'}
+      <button className="primary-btn small" onClick={() => void repair()} disabled={repairing}>
+        {repairing ? '修正中…' : catalog ? '名前を修正する' : '名前を修正する（カタログ確認中…）'}
       </button>
     </div>
   )
@@ -825,8 +871,34 @@ function BulkRegisterSheet({ state, update, onClose }: {
   const [text, setText] = useState('')
   const [catalog, setCatalog] = useState<CatalogEntry[] | null>(null)
   const [copied, setCopied] = useState(false)
+  const [fileBusy, setFileBusy] = useState(false)
+  const [fileMsg, setFileMsg] = useState('')
+  const [fileError, setFileError] = useState('')
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => { loadCatalog().then(({ entries }) => setCatalog(entries)) }, [])
+
+  // Excel / CSV ファイルを取り込む。読み取った内容はテキスト欄に入れて、
+  // プレビューで確認してから登録する（いきなり登録はしない）。
+  const importFile = async (file: File) => {
+    setFileBusy(true)
+    setFileMsg('')
+    setFileError('')
+    try {
+      const { readBulkFile } = await import('./bulkFileImport')
+      const result = await readBulkFile(file)
+      setText(result.text)
+      setFileMsg(
+        `「${result.fileName}」から${result.rowCount}行を読み込みました` +
+        `${result.skippedHeader ? '（見出し行は読み飛ばしました）' : ''}。` +
+        '内容を確認して「登録する」を押してください。',
+      )
+    } catch (e) {
+      setFileError(e instanceof Error ? e.message : 'ファイルの読み取りに失敗しました。')
+    } finally {
+      setFileBusy(false)
+    }
+  }
 
   const copyPrompt = async () => {
     try {
@@ -937,16 +1009,39 @@ function BulkRegisterSheet({ state, update, onClose }: {
         AI出力の「開封済み:」「未開封:」などの接頭辞や箇条書きが付いていても読み取ります。
         カタログと照合して表記と葉の種類をそろえます（日本語入力でも可）。
       </p>
-      <button className="chip" onClick={copyPrompt}>
-        {copied ? 'コピーしました' : 'AIに写真を読ませるプロンプトをコピー'}
-      </button>
+      <p className="muted">
+        Excel（.xlsx）やCSVファイルからも取り込めます。1列目にブランド、
+        2列目にフレーバー名、3列目に「未開封50g」など（数字だけなら未開封の内容量として扱います）。
+        見出し行は読み飛ばし、残量やメモの列は取り込みません。Excelは最初のシートだけ読みます。
+      </p>
+      <div className="chip-row">
+        <button className="chip" onClick={() => fileInputRef.current?.click()} disabled={fileBusy}>
+          {fileBusy ? '読み込み中…' : 'ファイルから取り込む（Excel/CSV）'}
+        </button>
+        <button className="chip" onClick={copyPrompt}>
+          {copied ? 'コピーしました' : 'AIに写真を読ませるプロンプトをコピー'}
+        </button>
+      </div>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".csv,.tsv,.xlsx,text/csv,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const file = e.target.files?.[0]
+          // 同じファイルを選び直せるよう、選択状態は毎回リセットする
+          e.target.value = ''
+          if (file) void importFile(file)
+        }}
+      />
+      {fileMsg && <p className="muted">{fileMsg}</p>}
+      {fileError && <p className="bulk-file-error">{fileError}</p>}
       <textarea
         className="text-input bulk-textarea"
         rows={10}
         placeholder={'DOZAJ, Jasmine\nMALAKI, White Peach\nBANG BANG, English Man, 未開封50g'}
         value={text}
         onChange={(e) => setText(e.target.value)}
-        autoFocus
       />
       {text.trim() && !catalog && <p className="muted">カタログと照合中…</p>}
       {text.trim() && catalog && parsed.items.length > 0 && (
@@ -2548,6 +2643,8 @@ function SettingsTab({ state, update, userId, demoMode }: {
       </button>
       {showStats && <StatsViewer onClose={() => setShowStats(false)} />}
 
+      <FlavorNameRepairCheck state={state} update={update} />
+
       <h3>アカウント</h3>
       {demoMode && <p className="muted">デモモードです。データはこの端末の中だけに保存されます。</p>}
       {userId && supabase && <PasswordSetting />}
@@ -2557,7 +2654,56 @@ function SettingsTab({ state, update, userId, demoMode }: {
           location.reload()
         }}>ログアウト</button>
       )}
+
+      <AppVersionInfo />
     </section>
+  )
+}
+
+// 現在のバージョン（ビルド日時）表示と、手動の更新確認。
+// ホーム画面アプリが古い版のままになっていないか、ここで確認できる。
+function AppVersionInfo() {
+  const [msg, setMsg] = useState('')
+  const [busy, setBusy] = useState(false)
+  const builtAt = new Date(__BUILD_TIME__)
+  const label = Number.isNaN(builtAt.getTime())
+    ? __BUILD_TIME__
+    : builtAt.toLocaleString('ja-JP', {
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit',
+    })
+
+  const checkUpdate = async () => {
+    setBusy(true)
+    setMsg('')
+    try {
+      const check = (window as unknown as {
+        __flavorLogCheckUpdate?: () => Promise<boolean>
+      }).__flavorLogCheckUpdate
+      if (!check) {
+        setMsg('この環境では更新確認ができません。ページを再読み込みしてください。')
+        return
+      }
+      const found = await check()
+      setMsg(found
+        ? '新しいバージョンが見つかりました。まもなく切り替わります。'
+        : '最新バージョンです。')
+    } catch {
+      setMsg('更新確認に失敗しました。通信環境を確認して、もう一度試してください。')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div>
+      <h3>バージョン</h3>
+      <p className="muted">現在のバージョン: {label} ビルド</p>
+      <button className="secondary-btn" onClick={() => void checkUpdate()} disabled={busy}>
+        {busy ? '確認中…' : '更新を確認'}
+      </button>
+      {msg && <p className="muted">{msg}</p>}
+    </div>
   )
 }
 
