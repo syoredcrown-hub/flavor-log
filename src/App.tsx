@@ -370,8 +370,10 @@ function StockTab({ state, update, view, setView, sort, setSort, onOpen }: {
           <option value="recent">最近使った順</option>
           <option value="manual">手動</option>
         </select>
-        <button className="secondary-btn" onClick={() => setShowBulk(true)}>まとめて登録</button>
         <button className="primary-btn small" onClick={() => setShowRegister(true)}>＋ 登録</button>
+      </div>
+      <div className="bulk-row">
+        <button className="bulk-link" onClick={() => setShowBulk(true)}>まとめて登録</button>
       </div>
 
       {flavors.length === 0 && (
