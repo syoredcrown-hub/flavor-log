@@ -106,6 +106,9 @@ Supabase未接続でも「デモデータで試す」から画面を確認でき
   更新する場合はshishadexの `database/flavor-dataset.json` を取り直して
   `ap` が `approved` の銘柄と、例外のDeCloud・FRU+TASを抽出し、
   内容量・価格を台帳と突き合わせて `public/catalog.json` を差し替えてください。
+  なおブランド名は一般的な表記に寄せてあり、shishadexの
+  「Layalina Ya Layl」は「Golden Layalina」に変更しています
+  （旧表記でも検索・照合できるよう `src/search.ts` に別名登録済み）。
 
 ## 構成メモ
 

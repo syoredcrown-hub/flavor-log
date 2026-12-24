@@ -6,6 +6,9 @@ import {
 import { brandAbbr, brandColor, loadCatalog, type CatalogEntry } from './catalog'
 import { BOWL_MAKERS, bowlLabel } from './bowls'
 import { brandSearchRank, flavorSearchRank, matchesFlavorQuery, normalizeSearch } from './search'
+import {
+  BULK_AI_PROMPT, matchCatalog, parseBulkText, repairFlavorNames, summarizeFlavorNameRepairs,
+} from './bulkImport'
 import { demoState } from './demo'
 import {
   fetchStatsEvents, insertStatsEvents, loadRemoteState, saveRemoteState,
@@ -619,6 +622,7 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
 
   return (
     <section>
+      <FlavorNameRepairNotice state={state} update={update} />
       {brandTabs.length > 0 && (
         <div className="brand-tabs" role="tablist" aria-label="メーカーで絞り込み">
           <button
@@ -750,33 +754,71 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
   )
 }
 
+// 「開封済み: Golden Layalina」のように接頭辞付きで登録されてしまった
+// フレーバーがあるときだけ、在庫画面の先頭に名前の修正案内を出す。
+// 容器・残量・記録はそのままに、接頭辞を外してカタログ表記にそろえる。
+// 修正後に同名になる既存フレーバーとは容器を統合する（bulkImport.ts）。
+function FlavorNameRepairNotice({ state, update }: { state: AppState; update: Update }) {
+  const [catalog, setCatalog] = useState<CatalogEntry[] | null>(null)
+  const preliminary = useMemo(() => summarizeFlavorNameRepairs(state, null), [state])
+  useEffect(() => {
+    if (preliminary.repairs.length > 0 && !catalog) {
+      loadCatalog().then(({ entries }) => setCatalog(entries))
+    }
+  }, [preliminary.repairs.length, catalog])
+  const summary = useMemo(
+    () => summarizeFlavorNameRepairs(state, catalog),
+    [state, catalog],
+  )
+  if (summary.repairs.length === 0) return null
+
+  const repair = () => {
+    if (!catalog) return
+    const msg = summary.mergedCount > 0
+      ? `名前を修正しました（${summary.repairs.length}件、同名${summary.mergedCount}件は容器を統合）`
+      : `名前を修正しました（${summary.repairs.length}件）`
+    update((s) => repairFlavorNames(s, catalog).state, msg, true)
+  }
+
+  return (
+    <div className="repair-card">
+      <p className="repair-title">名前の修正</p>
+      <p className="muted">
+        「開封済み:」などの接頭辞や旧ブランド表記が名前に入ったままのフレーバーが{summary.repairs.length}件あります。
+        容器・残量・記録はそのままに、カタログの表記と葉の種類にそろえます。
+        {summary.mergedCount > 0 && '同名の既存フレーバーとは容器を統合します。'}
+      </p>
+      <ul className="repair-list">
+        {summary.repairs.map((r) => (
+          <li key={r.id}>
+            <span className="repair-before">{r.beforeBrand}, {r.beforeName}</span>
+            <span aria-hidden="true"> → </span>
+            <span className="repair-after">{r.afterBrand}, {r.afterName}</span>
+            {catalog && (
+              <span className="muted">
+                {r.matched ? `（${r.leaf === 'dark' ? 'ダーク' : 'ブロンド'}）` : '（カタログ一致なし）'}
+              </span>
+            )}
+            {r.duplicate && <span className="badge">同名と統合</span>}
+          </li>
+        ))}
+      </ul>
+      <button className="primary-btn small" onClick={repair} disabled={!catalog}>
+        {catalog ? '名前を修正する' : 'カタログ確認中…'}
+      </button>
+    </div>
+  )
+}
+
 // 1行「ブランド, フレーバー名」を複数行まとめて登録する。
 // 同じ行が複数あれば、その数だけ開封中容器を持つ1フレーバーになる。
 // 残量は0g（あとで本人が直す）。
 // 3つ目に「未開封50g」と書くと未開封容器を1個追加する（同じ行の数だけ箱が増える）。
+// 「開封済み: ブランド, 名前」「未開封: ブランド, 名前」のようなAI出力の接頭辞や
+// 箇条書き・コードブロックも parseBulkText（bulkImport.ts）で吸収する。
 // 登録済みフレーバーへの未開封指定はスキップせず、既存に箱を追加する。
 // カタログと照合し、一致すれば正式表記と葉の種類にそろえる。
 // 日本語入力（アルファーヘル, ミント / ファーヘル, ダブアポ）でも照合できる。
-const BULK_AI_PROMPT = '添付した写真は自宅シーシャのフレーバーです。写真に写っているフレーバーをすべて読み取って、次の形式で1行に1つずつ出力してください。開封済み: ブランド名, フレーバー名 ／ 未開封: ブランド名, フレーバー名, 未開封50g。ブランド名とフレーバー名は英語表記。同じフレーバーが2つある場合は同じ行を2回。未開封は内容量が分かる場合その数字、分からなければ未開封50g。読み取れないものは最後にまとめる。説明文は付けず、リストだけをコードブロックで出力してください。'
-
-// カタログ照合: ブランド・フレーバー双方の一致の強さで最良の候補を選ぶ。
-// 大文字小文字・空白・記号のゆらぎは normalizeSearch で吸収し、
-// 日本語は search.ts の読み・通称辞書（flavorSearchRank / brandSearchRank）で当てる。
-function matchCatalog(catalog: CatalogEntry[], brand: string, name: string): CatalogEntry | null {
-  let best: CatalogEntry | null = null
-  let bestScore = Infinity
-  for (const entry of catalog) {
-    const brandRank = brandSearchRank(brand, entry.brand)
-    if (brandRank > 3) continue
-    const flavorRank = flavorSearchRank(name, entry.brand, entry.name)
-    if (flavorRank > 4) continue
-    // 同点なら名前が短い方（Mint 入力で Lemon Mint より Mint を優先する等）
-    const score = brandRank * 10 + flavorRank + entry.name.length / 1000
-    if (score < bestScore) { bestScore = score; best = entry }
-  }
-  return best
-}
-
 function BulkRegisterSheet({ state, update, onClose }: {
   state: AppState; update: Update; onClose: () => void
 }) {
@@ -806,23 +848,9 @@ function BulkRegisterSheet({ state, update, onClose }: {
       brand: string; name: string; leaf: Leaf; matched: boolean
       source: string; openedCount: number; unopened: number[]
     }>()
-    let invalid = 0
-    for (const line of text.split(/\r?\n/)) {
-      if (!line.trim()) continue
-      const parts = line.split(/[,，\t]/).map((s) => s.trim())
-      const brand = parts[0] ?? ''
-      let nameParts = parts.slice(1)
-      let unopenedGrams: number | null = null
-      const last = nameParts[nameParts.length - 1] ?? ''
-      const m = last.match(/^未開封\s*(\d+(?:\.\d+)?)\s*g?$/i)
-      if (m && nameParts.length >= 2) {
-        unopenedGrams = Number(m[1])
-        nameParts = nameParts.slice(0, -1)
-      }
-      const name = nameParts.join(', ').trim()
-      if (!brand || !name || (unopenedGrams !== null && !(unopenedGrams > 0))) {
-        invalid++; continue
-      }
+    const { rows, invalid } = parseBulkText(text)
+    for (const row of rows) {
+      const { brand, name, unopenedGrams } = row
       const hit = catalog ? matchCatalog(catalog, brand, name) : null
       const resolvedBrand = hit?.brand ?? brand
       const resolvedName = hit?.name ?? name
@@ -906,6 +934,7 @@ function BulkRegisterSheet({ state, update, onClose }: {
         残量は0gで登録されるので、あとで直してください。
         未開封の箱は「ブランド, フレーバー名, 未開封50g」と書くと、
         登録済みのフレーバーにも箱を追加できます。
+        AI出力の「開封済み:」「未開封:」などの接頭辞や箇条書きが付いていても読み取ります。
         カタログと照合して表記と葉の種類をそろえます（日本語入力でも可）。
       </p>
       <button className="chip" onClick={copyPrompt}>

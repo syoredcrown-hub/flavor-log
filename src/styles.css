@@ -601,3 +601,21 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
 .bulk-preview .badge { flex-shrink: 0; }
 .bulk-unmatched { background: #f1f5f4; color: var(--muted, #64748b); }
 .bulk-preview-name { min-width: 0; overflow-wrap: anywhere; }
+
+/* 接頭辞付きで登録されたフレーバーの名前修正案内（在庫画面） */
+.repair-card {
+  margin: 10px 0 14px; padding: 14px 16px;
+  background: #fff8ef; border: 1.5px solid #f0d9b8; border-radius: 16px;
+}
+.repair-title { margin: 0 0 4px; font-weight: 800; color: var(--warn); }
+.repair-card .muted { margin: 0 0 8px; line-height: 1.6; }
+.repair-list {
+  list-style: none; margin: 0 0 12px; padding: 0;
+  max-height: 220px; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 6px;
+  font-size: 15px;
+}
+.repair-list li { overflow-wrap: anywhere; }
+.repair-before { color: var(--sub); }
+.repair-after { font-weight: 700; }
+.repair-list .badge { margin-left: 6px; }

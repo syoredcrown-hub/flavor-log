@@ -55,15 +55,15 @@ eternalsmoke: ['エターナルスモーク'],
 frutas: ['フルタス'],
 fumari: ['フマリ'],
 gixom: ['ギクソム', 'ジクソム'],
-goldenlayalina: ['ゴールデンラヤリーナ', 'ラヤリーナ'],
-goldenlayaline: ['ゴールデンラヤリーナ', 'ラヤリーナ'],
+goldenlayalina: ['ゴールデンラヤリーナ', 'ラヤリーナ', 'ゴールデンラヤライン', 'ラヤライン', 'ラヤリーナヤライール', 'ヤライール'],
+goldenlayaline: ['ゴールデンラヤリーナ', 'ラヤリーナ', 'ゴールデンラヤライン', 'ラヤライン'],
 hookafina: ['フーカフィナ', 'フカフィーナ'],
 jent: ['ジェント'],
 jibiar: ['ジビアール', 'ジビアル'],
 khaleej: ['ハリージ', 'カリージュ', 'カレージ'],
 kismet: ['キスメット', 'キズメット'],
 kraken: ['クラーケン', 'クラケン'],
-layalinayalayl: ['ラヤリーナヤライール', 'ラヤリーナ', 'ヤライール', 'ゴールデンラヤリーナ'],
+layalinayalayl: ['ラヤリーナヤライール', 'ラヤリーナ', 'ヤライール', 'ゴールデンラヤリーナ', 'ゴールデンラヤライン', 'ラヤライン'],
 lirra: ['リラ'],
 malaki: ['マラキ'],
 mazaya: ['マザヤ', 'マザーヤ'],
@@ -104,6 +104,35 @@ zomo: ['ゾモ'],
 オリエントシーシャ: ['オリエント'],
 旬shun: ['シュン'],
 shun: ['シュン'],
+}
+
+// ブランドの別表記。カタログの正式表記（canonical）と、
+// shishadex等の旧表記・通称（aliases）を相互に検索・照合できるようにする。
+const BRAND_ALIAS_GROUPS: { canonical: string; aliases: string[] }[] = [
+{ canonical: 'Golden Layalina', aliases: ['Layalina Ya Layl', 'Golden Layaline'] },
+]
+
+// ブランド名から、同じブランドの別表記（正規化済み）を返す。
+// 正式表記なら旧表記を、旧表記なら正式表記と他の別表記を返す。
+export function relatedBrandNames(brand: string): string[] {
+const key = normalizeSearch(brand)
+for (const group of BRAND_ALIAS_GROUPS) {
+const names = [group.canonical, ...group.aliases]
+if (names.some((n) => normalizeSearch(n) === key)) {
+return names.filter((n) => normalizeSearch(n) !== key).map(normalizeSearch)
+}
+}
+return []
+}
+
+// 旧表記・通称のブランド名を正式表記に直す。正式表記そのものや
+// 別表記でない場合は null。
+export function canonicalBrandForAlias(brand: string): string | null {
+const key = normalizeSearch(brand)
+for (const group of BRAND_ALIAS_GROUPS) {
+if (group.aliases.some((a) => normalizeSearch(a) === key)) return group.canonical
+}
+return null
 }
 
 // ---- フレーバー単語の英日対応辞書 ----
@@ -255,6 +284,10 @@ const cacheKey = `${brand}\n${name}`
 let hit = keysCache.get(cacheKey)
 if (hit) return hit
 const english = [normalizeSearch(name), normalizeSearch(`${brand} ${name}`), normalizeSearch(brand)]
+// ブランドの別表記（Layalina Ya Layl ⇔ Golden Layalina）でも当たるようにする
+for (const alias of relatedBrandNames(brand)) {
+english.push(alias, alias + normalizeSearch(name))
+}
 const japanese = new Set<string>()
 for (const r of brandReadings(brand)) {
 japanese.add(r)
@@ -342,8 +375,9 @@ export function brandSearchRank(query: string, brand: string): number {
 const q = normalizeSearch(query)
 if (!q) return 0
 const english = normalizeSearch(brand)
-if (english.startsWith(q)) return 0
-if (english.includes(q)) return 1
+const aliases = relatedBrandNames(brand)
+if (english.startsWith(q) || aliases.some((a) => a === q)) return 0
+if (english.includes(q) || aliases.some((a) => a.startsWith(q) || a.includes(q))) return 1
 const readings = brandReadings(brand)
 if (readings.some((r) => r.startsWith(q))) return 2
 if (readings.some((r) => r.includes(q))) return 3
