@@ -152,6 +152,63 @@ function Stars({ value, onChange }: { value: number; onChange?: (n: number) => v
   )
 }
 
+// Supabase Auth のエラーを日本語に変換する
+function authErrorJa(message: string): string {
+  const m = message.toLowerCase()
+  if (m.includes('invalid login credentials')) {
+    return 'メールアドレスかパスワードが違います。未登録の場合は「新規登録」から登録してください。'
+  }
+  if (m.includes('email not confirmed')) {
+    return 'メール確認が済んでいません。確認メールのリンクを開いてからログインしてください。'
+  }
+  if (m.includes('already registered') || m.includes('already exists')) {
+    return 'このメールアドレスは既に登録済みです。「ログイン」から入ってください。'
+  }
+  if (m.includes('password') && (m.includes('at least') || m.includes('weak') || m.includes('short'))) {
+    return 'パスワードは6文字以上にしてください。'
+  }
+  if (m.includes('invalid email') || m.includes('unable to validate email')) {
+    return 'メールアドレスの形式を確認してください。'
+  }
+  if (m.includes('rate limit') || m.includes('too many')) {
+    return '試行回数が多すぎます。少し待ってからもう一度お試しください。'
+  }
+  if (m.includes('signups not allowed') || m.includes('signup is disabled')) {
+    return '現在、新規登録は受け付けていません。'
+  }
+  if (m.includes('same password') || m.includes('different from the old')) {
+    return '今までと違うパスワードにしてください。'
+  }
+  return 'うまくいきませんでした。通信を確認して、もう一度お試しください。'
+}
+
+// 表示/非表示切替付きパスワード入力欄
+function PasswordField({ value, onChange, autoComplete, placeholder, onEnter }: {
+  value: string
+  onChange: (v: string) => void
+  autoComplete: string
+  placeholder: string
+  onEnter?: () => void
+}) {
+  const [show, setShow] = useState(false)
+  return (
+    <div className="password-field">
+      <input
+        className="text-input" type={show ? 'text' : 'password'}
+        autoComplete={autoComplete} placeholder={placeholder}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => { if (e.key === 'Enter') onEnter?.() }}
+      />
+      <button type="button" className="password-toggle"
+        onClick={() => setShow((v) => !v)}
+        aria-label={show ? 'パスワードを隠す' : 'パスワードを表示'}>
+        {show ? '隠す' : '表示'}
+      </button>
+    </div>
+  )
+}
+
 export default function App() {
   const [state, setState] = useState<AppState>(() => loadLocal() ?? emptyState())
   const [tab, setTab] = useState<Tab>('stock')
@@ -161,10 +218,10 @@ export default function App() {
   const [authReady, setAuthReady] = useState(!supabaseConfigured)
   const [demoMode, setDemoMode] = useState(false)
   const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [authMode, setAuthMode] = useState<'login' | 'signup'>('login')
   const [loginMsg, setLoginMsg] = useState('')
   const [loginError, setLoginError] = useState(false)
-  const [codeSent, setCodeSent] = useState(false)
-  const [code, setCode] = useState('')
   const [loginBusy, setLoginBusy] = useState(false)
   const loadedForRef = useRef<string | null>(null)
   const saveTimer = useRef<number | undefined>(undefined)
@@ -203,7 +260,7 @@ export default function App() {
     const { data: sub } = supabase.auth.onAuthStateChange((_e, session) => {
       const uidv = session?.user.id ?? null
       setUserId(uidv)
-      // コード入力でログインした直後も、サーバーのデータを読み込む
+      // ログインした直後も、サーバーのデータを読み込む
       if (uidv) void loadFor(uidv)
       else loadedForRef.current = null
     })
@@ -241,35 +298,43 @@ export default function App() {
     localStorage.setItem(LS_KEY, JSON.stringify(d))
   }
 
-  const sendCode = async () => {
+  const submitAuth = async () => {
     if (!supabase || !email.trim() || loginBusy) return
-    setLoginBusy(true)
-    const { error } = await supabase.auth.signInWithOtp({ email: email.trim() })
-    setLoginBusy(false)
-    if (error) {
+    if (password.length < 6) {
       setLoginError(true)
-      setLoginMsg('コードを送れませんでした。メールアドレスを確認して、少し待ってからもう一度お試しください。')
+      setLoginMsg('パスワードは6文字以上にしてください。')
+      return
+    }
+    setLoginBusy(true)
+    setLoginMsg('')
+    if (authMode === 'login') {
+      const { error } = await supabase.auth.signInWithPassword({
+        email: email.trim(), password,
+      })
+      setLoginBusy(false)
+      if (error) {
+        setLoginError(true)
+        setLoginMsg(authErrorJa(error.message))
+      }
+      // 成功時は onAuthStateChange でログイン状態になり、データが読み込まれる
     } else {
-      setLoginError(false)
-      setCode('')
-      setCodeSent(true)
-      setLoginMsg(`${email.trim()} に6桁のコードを送りました。メールを確認して入力してください。`)
+      const { data, error } = await supabase.auth.signUp({
+        email: email.trim(), password,
+      })
+      setLoginBusy(false)
+      if (error) {
+        setLoginError(true)
+        setLoginMsg(authErrorJa(error.message))
+      } else if (data.session) {
+        // メール確認が無効な場合はそのままログイン状態になる
+      } else if (data.user && (data.user.identities?.length ?? 0) === 0) {
+        setLoginError(true)
+        setLoginMsg('このメールアドレスは既に登録済みです。「ログイン」から入ってください。以前メールリンクで使っていた方は、ログイン中のブラウザで設定タブからパスワードを設定してください。')
+      } else {
+        setLoginError(false)
+        setLoginMsg(`${email.trim()} に確認メールを送りました。メール内のリンクを開いてから、「ログイン」してください。`)
+      }
     }
-  }
-
-  const verifyCode = async (token: string) => {
-    if (!supabase || token.length !== 6 || loginBusy) return
-    setLoginBusy(true)
-    const { error } = await supabase.auth.verifyOtp({
-      email: email.trim(), token, type: 'email',
-    })
-    setLoginBusy(false)
-    if (error) {
-      setLoginError(true)
-      setLoginMsg('コードが違うか、有効期限が切れています。もう一度入力するか、コードを再送してください。')
-      setCode('')
-    }
-    // 成功時は onAuthStateChange でログイン状態になり、データが読み込まれる
   }
 
   if (!authReady) return <div className="center-page">読み込んでいます…</div>
@@ -292,40 +357,34 @@ export default function App() {
     return (
       <div className="center-page">
         <h1>フレーバーログ・在庫管理</h1>
-        <p>メールアドレスを入れると、6桁のログインコードを送ります。パスワードは不要です。</p>
+        <div className="seg">
+          <button className={authMode === 'login' ? 'on' : ''}
+            onClick={() => { setAuthMode('login'); setLoginMsg('') }}>ログイン</button>
+          <button className={authMode === 'signup' ? 'on' : ''}
+            onClick={() => { setAuthMode('signup'); setLoginMsg('') }}>新規登録</button>
+        </div>
+        <p>{authMode === 'login'
+          ? 'メールアドレスとパスワードでログインしてください。'
+          : 'メールアドレスとパスワード（6文字以上）を決めて登録してください。'}</p>
         <input
           className="text-input" type="email" inputMode="email" autoComplete="email"
           placeholder="you@example.com"
           value={email}
-          onChange={(e) => { setEmail(e.target.value); setCodeSent(false); setCode('') }}
-          onKeyDown={(e) => { if (e.key === 'Enter' && !codeSent) void sendCode() }}
+          onChange={(e) => setEmail(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter') void submitAuth() }}
         />
-        {!codeSent ? (
-          <button className="primary-btn" onClick={() => void sendCode()} disabled={!email.trim() || loginBusy}>
-            {loginBusy ? '送信中…' : 'コードを送る'}
-          </button>
-        ) : (
-          <>
-            <input
-              className="text-input code-input" type="text" inputMode="numeric"
-              autoComplete="one-time-code" placeholder="6桁のコード" maxLength={6}
-              value={code} autoFocus
-              onChange={(e) => {
-                const v = e.target.value.replace(/\D/g, '').slice(0, 6)
-                setCode(v)
-                if (v.length === 6) void verifyCode(v)
-              }}
-            />
-            <button className="primary-btn" onClick={() => void verifyCode(code)}
-              disabled={code.length !== 6 || loginBusy}>
-              {loginBusy ? '確認中…' : 'ログイン'}
-            </button>
-            <button className="ghost-btn" onClick={() => void sendCode()} disabled={loginBusy}>
-              コードを再送する
-            </button>
-          </>
-        )}
+        <PasswordField
+          value={password} onChange={setPassword}
+          autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
+          placeholder="パスワード（6文字以上）"
+          onEnter={() => void submitAuth()}
+        />
+        <button className="primary-btn" onClick={() => void submitAuth()}
+          disabled={!email.trim() || password.length < 6 || loginBusy}>
+          {loginBusy ? '処理中…' : authMode === 'login' ? 'ログイン' : '登録する'}
+        </button>
         {loginMsg && <p className={loginError ? 'login-error' : undefined}>{loginMsg}</p>}
+        <p className="muted">以前メールリンクで使っていた方は、ログイン中のブラウザで設定タブからパスワードを設定してください。</p>
         <button className="ghost-btn" onClick={startDemo}>ログインせずデモで試す</button>
       </div>
     )
@@ -1598,6 +1657,53 @@ function NumberSetting({ value, min, onCommit }: {
   )
 }
 
+// ログイン中のユーザーがパスワードを設定・変更する。
+// メールリンクで登録した既存ユーザーが、パスワードを持てるようにするための入口。
+function PasswordSetting() {
+  const [pw, setPw] = useState('')
+  const [pw2, setPw2] = useState('')
+  const [msg, setMsg] = useState('')
+  const [isError, setIsError] = useState(false)
+  const [busy, setBusy] = useState(false)
+
+  const save = async () => {
+    if (!supabase || busy) return
+    if (pw.length < 6) {
+      setIsError(true); setMsg('パスワードは6文字以上にしてください。'); return
+    }
+    if (pw !== pw2) {
+      setIsError(true); setMsg('2つのパスワードが一致しません。'); return
+    }
+    setBusy(true); setMsg('')
+    const { error } = await supabase.auth.updateUser({ password: pw })
+    setBusy(false)
+    if (error) {
+      setIsError(true); setMsg(authErrorJa(error.message))
+    } else {
+      setIsError(false)
+      setMsg('パスワードを設定しました。次回からメールアドレスとこのパスワードでログインできます。')
+      setPw(''); setPw2('')
+    }
+  }
+
+  return (
+    <div>
+      <p className="muted">パスワードを設定・変更（6文字以上）</p>
+      <div className="col-gap">
+        <PasswordField value={pw} onChange={setPw} autoComplete="new-password"
+          placeholder="新しいパスワード" onEnter={() => void save()} />
+        <PasswordField value={pw2} onChange={setPw2} autoComplete="new-password"
+          placeholder="もう一度入力" onEnter={() => void save()} />
+      </div>
+      <button className="secondary-btn" onClick={() => void save()}
+        disabled={pw.length < 6 || !pw2 || busy}>
+        {busy ? '設定中…' : 'パスワードを設定する'}
+      </button>
+      {msg && <p className={isError ? 'login-error' : undefined}>{msg}</p>}
+    </div>
+  )
+}
+
 function SettingsTab({ state, update, userId, demoMode }: {
   state: AppState; update: Update; userId: string | null; demoMode: boolean
 }) {
@@ -1626,6 +1732,7 @@ function SettingsTab({ state, update, userId, demoMode }: {
 
       <h3>アカウント</h3>
       {demoMode && <p className="muted">デモモードです。データはこの端末の中だけに保存されます。</p>}
+      {userId && supabase && <PasswordSetting />}
       {userId && supabase && (
         <button className="ghost-btn" onClick={async () => {
           await supabase!.auth.signOut()

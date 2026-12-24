@@ -5,7 +5,7 @@
 
 - フロント: Vite + React + TypeScript（PWA対応、ホーム画面に追加できます）
 - バックエンド: Supabase（Postgres + Auth）
-- ログイン: メールに届く6桁コード入力（パスワード不要）。ホーム画面PWAでもその場でログインできます
+- ログイン: メールアドレス＋パスワード（新規登録もアプリ内）。ホーム画面PWAでもその場でログインできます
 - データ: ユーザーごとに分離（Row Level Security）
 
 ## ローカルで確認する
@@ -26,13 +26,15 @@ Supabase未接続でも「デモデータで試す」から画面を確認でき
 2. 左メニュー **SQL Editor** を開き、`supabase/schema.sql` の中身を貼って **Run**
    - ユーザーごとのデータ保存テーブル（RLS付き）が作られます
 3. **Authentication > Providers > Email** が有効になっていることを確認
-4. **Authentication > Email Templates > Magic Link** の本文に、6桁コード
-   `{{ .Token }}` を含めてください。これがないとメールにコードが表示されず、
-   ログインできません。例: 「ログインコードは {{ .Token }} です」
-   （リンク `{{ .ConfirmationURL }}` はあってもなくても構いません）
-5. **Authentication > URL Configuration** で、公開後のURL（後述のVercelのURL）を
-   Site URL に追加してください。
-6. **Project Settings > API** から以下を控えます
+   - 同画面の **Confirm email** をオフにすると、確認メールなしで
+     そのまま登録・ログインできます（友達に紹介する段階ではオフが手軽です）。
+     オンにしたままだと、登録時に確認メールが届き、リンクを開くまで
+     ログインできません。
+   - 以前メールリンクで登録したユーザーは、ログイン中のブラウザで
+     アプリの設定タブからパスワードを設定すれば、以降パスワードで入れます。
+4. **Authentication > URL Configuration** で、公開後のURL（後述のVercelのURL）を
+   Site URL に追加してください（確認メールを使う場合に必要です）。
+5. **Project Settings > API** から以下を控えます
    - Project URL
    - anon public キー
 
@@ -46,9 +48,9 @@ Supabase未接続でも「デモデータで試す」から画面を確認でき
    - `VITE_SUPABASE_URL` = SupabaseのProject URL
    - `VITE_SUPABASE_ANON_KEY` = anon publicキー
 4. **Deploy** を押すと `https://◯◯◯.vercel.app` のURLが発行されます
-5. そのURLを手順1-5のSupabase側（Site URL）に登録して完了
+5. そのURLを手順1-4のSupabase側（Site URL）に登録して完了
 
-友達にはURLを送るだけです。メールアドレスでログインすれば、各自のデータで使えます。
+友達にはURLを送るだけです。メールアドレスとパスワードで新規登録すれば、各自のデータで使えます。
 スマホではブラウザの「ホーム画面に追加」でアプリのように起動できます。
 
 ### 更新のしかた
