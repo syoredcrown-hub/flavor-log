@@ -5,7 +5,7 @@
 
 - フロント: Vite + React + TypeScript（PWA対応、ホーム画面に追加できます）
 - バックエンド: Supabase（Postgres + Auth）
-- ログイン: メールのマジックリンク（パスワード不要）
+- ログイン: メールに届く6桁コード入力（パスワード不要）。ホーム画面PWAでもその場でログインできます
 - データ: ユーザーごとに分離（Row Level Security）
 
 ## ローカルで確認する
@@ -26,10 +26,13 @@ Supabase未接続でも「デモデータで試す」から画面を確認でき
 2. 左メニュー **SQL Editor** を開き、`supabase/schema.sql` の中身を貼って **Run**
    - ユーザーごとのデータ保存テーブル（RLS付き）が作られます
 3. **Authentication > Providers > Email** が有効になっていることを確認
-   （マジックリンクは初期設定で有効です）
-4. **Authentication > URL Configuration** で、公開後のURL（後述のVercelのURL）を
-   Site URL と Redirect URLs に追加してください。ログインリンクの戻り先になります。
-5. **Project Settings > API** から以下を控えます
+4. **Authentication > Email Templates > Magic Link** の本文に、6桁コード
+   `{{ .Token }}` を含めてください。これがないとメールにコードが表示されず、
+   ログインできません。例: 「ログインコードは {{ .Token }} です」
+   （リンク `{{ .ConfirmationURL }}` はあってもなくても構いません）
+5. **Authentication > URL Configuration** で、公開後のURL（後述のVercelのURL）を
+   Site URL に追加してください。
+6. **Project Settings > API** から以下を控えます
    - Project URL
    - anon public キー
 
@@ -43,7 +46,7 @@ Supabase未接続でも「デモデータで試す」から画面を確認でき
    - `VITE_SUPABASE_URL` = SupabaseのProject URL
    - `VITE_SUPABASE_ANON_KEY` = anon publicキー
 4. **Deploy** を押すと `https://◯◯◯.vercel.app` のURLが発行されます
-5. そのURLを手順1-4のSupabase側（Site URL / Redirect URLs）に登録して完了
+5. そのURLを手順1-5のSupabase側（Site URL）に登録して完了
 
 友達にはURLを送るだけです。メールアドレスでログインすれば、各自のデータで使えます。
 スマホではブラウザの「ホーム画面に追加」でアプリのように起動できます。

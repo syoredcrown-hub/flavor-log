@@ -162,6 +162,11 @@ export default function App() {
   const [demoMode, setDemoMode] = useState(false)
   const [email, setEmail] = useState('')
   const [loginMsg, setLoginMsg] = useState('')
+  const [loginError, setLoginError] = useState(false)
+  const [codeSent, setCodeSent] = useState(false)
+  const [code, setCode] = useState('')
+  const [loginBusy, setLoginBusy] = useState(false)
+  const loadedForRef = useRef<string | null>(null)
   const saveTimer = useRef<number | undefined>(undefined)
   const stateRef = useRef(state)
   stateRef.current = state
@@ -181,19 +186,26 @@ export default function App() {
   // Supabase 認証
   useEffect(() => {
     if (!supabase) return
+    const loadFor = async (uidv: string) => {
+      if (loadedForRef.current === uidv) return
+      loadedForRef.current = uidv
+      try {
+        const remote = await loadRemoteState(uidv)
+        if (remote) setState({ ...emptyState(), ...remote })
+      } catch { /* オフライン時はローカルで続行 */ }
+    }
     supabase.auth.getSession().then(async ({ data }) => {
       const uidv = data.session?.user.id ?? null
       setUserId(uidv)
-      if (uidv) {
-        try {
-          const remote = await loadRemoteState(uidv)
-          if (remote) setState({ ...emptyState(), ...remote })
-        } catch { /* オフライン時はローカルで続行 */ }
-      }
+      if (uidv) await loadFor(uidv)
       setAuthReady(true)
     })
     const { data: sub } = supabase.auth.onAuthStateChange((_e, session) => {
-      setUserId(session?.user.id ?? null)
+      const uidv = session?.user.id ?? null
+      setUserId(uidv)
+      // コード入力でログインした直後も、サーバーのデータを読み込む
+      if (uidv) void loadFor(uidv)
+      else loadedForRef.current = null
     })
     return () => sub.subscription.unsubscribe()
   }, [])
@@ -229,13 +241,35 @@ export default function App() {
     localStorage.setItem(LS_KEY, JSON.stringify(d))
   }
 
-  const sendMagicLink = async () => {
-    if (!supabase || !email) return
-    const { error } = await supabase.auth.signInWithOtp({
-      email,
-      options: { emailRedirectTo: window.location.origin },
+  const sendCode = async () => {
+    if (!supabase || !email.trim() || loginBusy) return
+    setLoginBusy(true)
+    const { error } = await supabase.auth.signInWithOtp({ email: email.trim() })
+    setLoginBusy(false)
+    if (error) {
+      setLoginError(true)
+      setLoginMsg('コードを送れませんでした。メールアドレスを確認して、少し待ってからもう一度お試しください。')
+    } else {
+      setLoginError(false)
+      setCode('')
+      setCodeSent(true)
+      setLoginMsg(`${email.trim()} に6桁のコードを送りました。メールを確認して入力してください。`)
+    }
+  }
+
+  const verifyCode = async (token: string) => {
+    if (!supabase || token.length !== 6 || loginBusy) return
+    setLoginBusy(true)
+    const { error } = await supabase.auth.verifyOtp({
+      email: email.trim(), token, type: 'email',
     })
-    setLoginMsg(error ? `送信できませんでした: ${error.message}` : 'ログイン用リンクをメールに送りました。メールを開いてタップしてください。')
+    setLoginBusy(false)
+    if (error) {
+      setLoginError(true)
+      setLoginMsg('コードが違うか、有効期限が切れています。もう一度入力するか、コードを再送してください。')
+      setCode('')
+    }
+    // 成功時は onAuthStateChange でログイン状態になり、データが読み込まれる
   }
 
   if (!authReady) return <div className="center-page">読み込んでいます…</div>
@@ -258,13 +292,40 @@ export default function App() {
     return (
       <div className="center-page">
         <h1>フレーバーログ・在庫管理</h1>
-        <p>メールアドレスを入れると、ログイン用リンクを送ります。パスワードは不要です。</p>
+        <p>メールアドレスを入れると、6桁のログインコードを送ります。パスワードは不要です。</p>
         <input
-          className="text-input" type="email" placeholder="you@example.com"
-          value={email} onChange={(e) => setEmail(e.target.value)}
+          className="text-input" type="email" inputMode="email" autoComplete="email"
+          placeholder="you@example.com"
+          value={email}
+          onChange={(e) => { setEmail(e.target.value); setCodeSent(false); setCode('') }}
+          onKeyDown={(e) => { if (e.key === 'Enter' && !codeSent) void sendCode() }}
         />
-        <button className="primary-btn" onClick={sendMagicLink} disabled={!email}>ログインリンクを送る</button>
-        {loginMsg && <p>{loginMsg}</p>}
+        {!codeSent ? (
+          <button className="primary-btn" onClick={() => void sendCode()} disabled={!email.trim() || loginBusy}>
+            {loginBusy ? '送信中…' : 'コードを送る'}
+          </button>
+        ) : (
+          <>
+            <input
+              className="text-input code-input" type="text" inputMode="numeric"
+              autoComplete="one-time-code" placeholder="6桁のコード" maxLength={6}
+              value={code} autoFocus
+              onChange={(e) => {
+                const v = e.target.value.replace(/\D/g, '').slice(0, 6)
+                setCode(v)
+                if (v.length === 6) void verifyCode(v)
+              }}
+            />
+            <button className="primary-btn" onClick={() => void verifyCode(code)}
+              disabled={code.length !== 6 || loginBusy}>
+              {loginBusy ? '確認中…' : 'ログイン'}
+            </button>
+            <button className="ghost-btn" onClick={() => void sendCode()} disabled={loginBusy}>
+              コードを再送する
+            </button>
+          </>
+        )}
+        {loginMsg && <p className={loginError ? 'login-error' : undefined}>{loginMsg}</p>}
         <button className="ghost-btn" onClick={startDemo}>ログインせずデモで試す</button>
       </div>
     )

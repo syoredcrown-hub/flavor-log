@@ -6,7 +6,14 @@ const anon = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined
 
 export const supabaseConfigured = Boolean(url && anon)
 export const supabase: SupabaseClient | null = supabaseConfigured
-  ? createClient(url!, anon!)
+  ? createClient(url!, anon!, {
+      auth: {
+        // ホーム画面PWAでもログイン状態を保持し、期限前に自動更新する
+        persistSession: true,
+        autoRefreshToken: true,
+        storage: window.localStorage,
+      },
+    })
   : null
 
 // データは user_state テーブルにユーザーごとの JSON として保存する。
