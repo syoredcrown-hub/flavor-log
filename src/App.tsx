@@ -1839,7 +1839,7 @@ function sortedPresets(state: AppState, kind: 'heat' | 'hagal'): Preset[] {
   })
 }
 
-// 持っているハガル／ヒートマネジメント（設定タブで登録）。旧データでは未設定＝空扱い。
+// 持っているハガル／ヒートマネジメント（記録タブの「持ち物」で登録）。旧データでは未設定＝空扱い。
 const ownedList = (state: AppState, kind: 'heat' | 'hagal'): string[] =>
   (kind === 'hagal' ? state.settings.ownedHagals : state.settings.ownedHeats) ?? []
 
@@ -1879,7 +1879,7 @@ function PresetPicker({ label, kind, value, state, update, onChange }: {
   const filtered = all.filter((p) => kanaFold(p.name).includes(kanaFold(query)))
   const shown = expanded || query ? filtered : filtered.slice(0, 8)
 
-  // 設定タブの所有リスト（持っているハガル／ヒートマネジメント）を主候補にする
+  // 所有リスト（持っているハガル／ヒートマネジメント）を主候補にする
   const owned = sortedOwned(state, kind)
   const ownedLabel = kind === 'hagal' ? '持っているハガル' : '持っているヒートマネジメント'
   const shortLabel = kind === 'hagal' ? 'ハガル' : 'ヒートマネジメント'
@@ -1899,19 +1899,46 @@ function PresetPicker({ label, kind, value, state, update, onChange }: {
     </div>
   )
 
+  // 手入力で持っているものに追加して、そのまま選択値にする
   const manualRow = (
     <div className="row-gap">
-      <input className="text-input grow" placeholder={`新しい${label}を登録`} value={newName}
+      <input className="text-input grow" placeholder={`手入力で${ownedLabel}に追加`} value={newName}
         onChange={(e) => setNewName(e.target.value)} />
       <button className="ghost-btn" disabled={!newName.trim()} onClick={() => {
         const name = newName.trim()
-        if (!all.some((p) => p.name === name)) {
-          update((s) => ({ ...s, presets: [...s.presets, { id: uid(), kind, name }] }))
+        if (!owned.includes(name)) {
+          update(
+            (s) => withOwnedList(s, kind, [...ownedList(s, kind), name]),
+            `${ownedLabel}に追加しました`,
+          )
         }
         onChange(name)
         setNewName('')
-      }}>登録して選ぶ</button>
+      }}>追加して選ぶ</button>
     </div>
+  )
+
+  // 候補ピッカーから持っているものに追加して、そのまま選択値にする
+  const addOwnedButton = (
+    <button className="mini-btn add-owned-btn" onClick={() => setShowCatalogPicker(true)}>
+      ＋ 持っているものを追加
+    </button>
+  )
+  const catalogPicker = showCatalogPicker && (
+    <CatalogPickerSheet
+      kind={kind} state={state} value={value} title={`${ownedLabel}を追加`} registered={owned}
+      onClose={() => setShowCatalogPicker(false)}
+      onPick={(name) => {
+        if (!owned.includes(name)) {
+          update(
+            (s) => withOwnedList(s, kind, [...ownedList(s, kind), name]),
+            `${ownedLabel}に追加しました`,
+          )
+        }
+        onChange(name)
+        setShowCatalogPicker(false)
+      }}
+    />
   )
 
   // 所有リスト外の値（過去記録の再利用など）が入っているときの案内
@@ -1952,6 +1979,7 @@ function PresetPicker({ label, kind, value, state, update, onChange }: {
           )}
         </div>
         {outsideNote}
+        {addOwnedButton}
         <button className="mini-btn" onClick={() => setShowOther((v) => !v)}>
           {showOther ? '所有外の選択を閉じる' : `所有外の${shortLabel}（タグ・手入力）`}
         </button>
@@ -1965,6 +1993,7 @@ function PresetPicker({ label, kind, value, state, update, onChange }: {
             {manualRow}
           </>
         )}
+        {catalogPicker}
       </div>
     )
   }
@@ -1973,23 +2002,15 @@ function PresetPicker({ label, kind, value, state, update, onChange }: {
     <div>
       <label className="field-label">{label}</label>
       <>
-        <p className="muted">設定タブで「{ownedLabel}」を登録すると、ここで自分の{shortLabel}から選べます。</p>
-        <button className="ghost-btn bowl-pick-btn" onClick={() => setShowCatalogPicker(true)}>
-          {kind === 'hagal' ? 'メーカー・モデルから選ぶ' : 'カテゴリ・モデルから選ぶ'}{value ? `（現在: ${value}）` : ''}
-        </button>
+        <p className="muted">記録タブの「持ち物」か、下のボタンから「{ownedLabel}」を登録すると、ここで自分の{shortLabel}から選べます。</p>
+        {addOwnedButton}
       </>
       <input className="text-input" placeholder={`${label}を検索`} value={query}
         onChange={(e) => setQuery(e.target.value)} />
       {tagChips}
       {unregisteredNote}
       {manualRow}
-      {showCatalogPicker && (
-        <CatalogPickerSheet
-          kind={kind} state={state} value={value}
-          onClose={() => setShowCatalogPicker(false)}
-          onPick={(name) => { onChange(name); setShowCatalogPicker(false) }}
-        />
-      )}
+      {catalogPicker}
     </div>
   )
 }
@@ -2175,6 +2196,7 @@ function RecordTab({ state, update, sort, setSort, canSendStats }: {
   const [editing, setEditing] = useState<Session | null>(null)
   const [creating, setCreating] = useState<Session | null>(null) // もう一度用テンプレート
   const [showForm, setShowForm] = useState(false)
+  const [showBelongings, setShowBelongings] = useState(false)
   const [query, setQuery] = useState('')
 
   const sessions = useMemo(() => {
@@ -2236,9 +2258,17 @@ function RecordTab({ state, update, sort, setSort, canSendStats }: {
         </>
       )}
 
-      <button className="primary-btn" onClick={() => { setCreating(null); setEditing(null); setShowForm(true) }}>
-        ＋ 新しい記録をつける
-      </button>
+      <div className="record-actions">
+        <button className="primary-btn grow" onClick={() => { setCreating(null); setEditing(null); setShowForm(true) }}>
+          ＋ 新しい記録をつける
+        </button>
+        <button className="secondary-btn belongings-btn" onClick={() => setShowBelongings(true)}>
+          持ち物
+        </button>
+      </div>
+      {showBelongings && (
+        <BelongingsSheet state={state} update={update} onClose={() => setShowBelongings(false)} />
+      )}
 
       <div className="toolbar">
         <input className="text-input grow" placeholder="記録を検索" value={query} onChange={(e) => setQuery(e.target.value)} />
@@ -3038,6 +3068,49 @@ function BulkTareSection({ state, update }: { state: AppState; update: Update })
   )
 }
 
+// 設定タブのグループ（折りたたみ）。開閉状態は端末に覚える。
+function SettingsGroup({ id, title, defaultOpen = false, children }: {
+  id: string; title: string; defaultOpen?: boolean; children: React.ReactNode
+}) {
+  const [open, setOpen] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(`settingsGroup:${id}`)
+      return saved === null ? defaultOpen : saved === '1'
+    } catch { return defaultOpen }
+  })
+  const toggle = () => setOpen((v) => {
+    try { localStorage.setItem(`settingsGroup:${id}`, v ? '0' : '1') } catch { /* 保存できなくても開閉はする */ }
+    return !v
+  })
+  return (
+    <div className="settings-group">
+      <button className="settings-group-head" aria-expanded={open} onClick={toggle}>
+        <span className="grow">{title}</span>
+        <span className={open ? 'settings-chevron open' : 'settings-chevron'} aria-hidden="true">▾</span>
+      </button>
+      {open && <div className="settings-group-body">{children}</div>}
+    </div>
+  )
+}
+
+// 持ち物画面（記録タブから開く）。持っているハガル／ヒートマネジメントと
+// 風袋の一括設定をまとめた別画面。設定タブからは切り離した。
+function BelongingsSheet({ state, update, onClose }: {
+  state: AppState; update: Update; onClose: () => void
+}) {
+  return (
+    <Sheet title="持ち物" onClose={onClose}>
+      <p className="muted">
+        持っているハガルとヒートマネジメントを登録しておくと、記録のときに選べます。
+        風袋（容器の重さ）もここでまとめて設定できます。
+      </p>
+      <OwnedManager kind="hagal" state={state} update={update} />
+      <OwnedManager kind="heat" state={state} update={update} />
+      <BulkTareSection state={state} update={update} />
+    </Sheet>
+  )
+}
+
 function SettingsTab({ state, update, userId, demoMode }: {
   state: AppState; update: Update; userId: string | null; demoMode: boolean
 }) {
@@ -3047,69 +3120,67 @@ function SettingsTab({ state, update, userId, demoMode }: {
 
   return (
     <section>
-      <h3>残りわずかの基準</h3>
-      <div className="row-gap">
-        <NumberSetting value={state.settings.lowStockThreshold} min={0}
-          onCommit={(v) => setSetting('lowStockThreshold', v)} />
-        <span>g以下（開封中＋未開封の総量）で「残り少」</span>
-      </div>
+      <SettingsGroup id="display" title="表示" defaultOpen>
+        <label className="field-label">残りわずかの基準</label>
+        <div className="row-gap">
+          <NumberSetting value={state.settings.lowStockThreshold} min={0}
+            onCommit={(v) => setSetting('lowStockThreshold', v)} />
+          <span>g以下（開封中＋未開封の総量）で「残り少」</span>
+        </div>
+        <label className="field-label">棚の中身の高さの分母（容器の満量）</label>
+        <div className="row-gap">
+          <NumberSetting value={state.settings.containerCapacity} min={1}
+            onCommit={(v) => setSetting('containerCapacity', v)} />
+          <span>g</span>
+        </div>
+      </SettingsGroup>
 
-      <h3>表示</h3>
-      <div className="row-gap">
-        <span>棚の中身の高さの分母（容器の満量）</span>
-        <NumberSetting value={state.settings.containerCapacity} min={1}
-          onCommit={(v) => setSetting('containerCapacity', v)} />
-        <span>g</span>
-      </div>
+      <SettingsGroup id="data" title="データ">
+        <BackupSection state={state} update={update} />
 
-      <BulkTareSection state={state} update={update} />
+        <h3>匿名集計</h3>
+        <label className="toggle-row">
+          <span className="grow">匿名集計に協力する</span>
+          <input
+            type="checkbox" className="toggle-input"
+            checked={Boolean(state.settings.statsOptIn)}
+            onChange={(e) => {
+              const on = e.target.checked
+              update(
+                (s) => ({ ...s, settings: { ...s.settings, statsOptIn: on } }),
+                on ? '匿名集計への協力をONにしました' : '匿名集計への協力をOFFにしました',
+              )
+            }}
+          />
+          <span className="toggle-track" aria-hidden="true"><span className="toggle-thumb" /></span>
+        </label>
+        <p className="muted">
+          ONにすると、ミックス記録を保存したときに、記録したフレーバー名・ブランド・
+          使用量・評価だけを匿名で集計用に送ります。名前やメールアドレスは送りません。
+          集計結果は管理者だけが見て、他の利用者には表示されません。
+          {demoMode && 'デモモードでは送信されません。'}
+        </p>
+        <button className="secondary-btn" disabled={demoMode || !userId}
+          onClick={() => setShowStats(true)}>
+          集計を見る（管理者のみ）
+        </button>
+        {showStats && <StatsViewer onClose={() => setShowStats(false)} />}
+      </SettingsGroup>
 
-      <OwnedManager kind="heat" state={state} update={update} />
-      <OwnedManager kind="hagal" state={state} update={update} />
+      <SettingsGroup id="account" title="アカウント">
+        {demoMode && <p className="muted">デモモードです。データはこの端末の中だけに保存されます。</p>}
+        {userId && supabase && <PasswordSetting />}
+        {userId && supabase && (
+          <button className="ghost-btn" onClick={async () => {
+            await supabase!.auth.signOut()
+            location.reload()
+          }}>ログアウト</button>
+        )}
 
-      <h3>匿名集計</h3>
-      <label className="toggle-row">
-        <span className="grow">匿名集計に協力する</span>
-        <input
-          type="checkbox" className="toggle-input"
-          checked={Boolean(state.settings.statsOptIn)}
-          onChange={(e) => {
-            const on = e.target.checked
-            update(
-              (s) => ({ ...s, settings: { ...s.settings, statsOptIn: on } }),
-              on ? '匿名集計への協力をONにしました' : '匿名集計への協力をOFFにしました',
-            )
-          }}
-        />
-        <span className="toggle-track" aria-hidden="true"><span className="toggle-thumb" /></span>
-      </label>
-      <p className="muted">
-        ONにすると、ミックス記録を保存したときに、記録したフレーバー名・ブランド・
-        使用量・評価だけを匿名で集計用に送ります。名前やメールアドレスは送りません。
-        集計結果は管理者だけが見て、他の利用者には表示されません。
-        {demoMode && 'デモモードでは送信されません。'}
-      </p>
-      <button className="secondary-btn" disabled={demoMode || !userId}
-        onClick={() => setShowStats(true)}>
-        集計を見る（管理者のみ）
-      </button>
-      {showStats && <StatsViewer onClose={() => setShowStats(false)} />}
+        <FlavorNameRepairCheck state={state} update={update} />
 
-      <FlavorNameRepairCheck state={state} update={update} />
-
-      <BackupSection state={state} update={update} />
-
-      <h3>アカウント</h3>
-      {demoMode && <p className="muted">デモモードです。データはこの端末の中だけに保存されます。</p>}
-      {userId && supabase && <PasswordSetting />}
-      {userId && supabase && (
-        <button className="ghost-btn" onClick={async () => {
-          await supabase!.auth.signOut()
-          location.reload()
-        }}>ログアウト</button>
-      )}
-
-      <AppVersionInfo />
+        <AppVersionInfo />
+      </SettingsGroup>
     </section>
   )
 }
@@ -3161,7 +3232,7 @@ function AppVersionInfo() {
   )
 }
 
-// 設定タブの「持っているハガル／ヒートマネジメント」。2段階ピッカーか
+// 持ち物画面の「持っているハガル／ヒートマネジメント」。2段階ピッカーか
 // 手入力で所有器具を登録し、記録フォームではこの一覧から選ぶ。
 // 登録後も名前を編集できる（手入力の書き換え／ピッカーからの選び直し）。
 // 名前を変えても過去の記録に保存された名前はそのまま残る。
