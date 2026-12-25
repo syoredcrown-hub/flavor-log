@@ -299,11 +299,14 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
   position: absolute; left: 6px; right: 6px; top: 50%; z-index: 4;
   transform: translateY(-58%);
   text-align: center; color: #fff; pointer-events: none;
+  /* 暗い葉・赤い葉の上でも読めるよう、四方＋ぼかしの強い影で文字を浮かせる */
   text-shadow:
-    0 1px 2px rgba(0,0,0,.7),
-    0 0 7px rgba(0,0,0,.5),
-    1px 0 2px rgba(0,0,0,.45),
-    -1px 0 2px rgba(0,0,0,.45);
+    0 1px 2px rgba(0,0,0,.9),
+    0 -1px 2px rgba(0,0,0,.75),
+    1px 0 2px rgba(0,0,0,.8),
+    -1px 0 2px rgba(0,0,0,.8),
+    0 0 6px rgba(0,0,0,.75),
+    0 0 12px rgba(0,0,0,.55);
 }
 .tupper-brand {
   font-size: 11px; font-weight: 700; letter-spacing: 0.06em; line-height: 1.3;
@@ -311,17 +314,20 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
 }
 .tupper-name {
   font-size: 16px; font-weight: 800; line-height: 1.3;
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; text-overflow: ellipsis; overflow-wrap: anywhere;
 }
 .tupper-grams {
   position: absolute; right: 9px; bottom: 6px; z-index: 4; pointer-events: none;
   font-size: 19px; font-weight: 800; font-variant-numeric: tabular-nums;
   color: #fff; line-height: 1.1;
   text-shadow:
-    0 1px 2px rgba(0,0,0,.7),
-    0 0 7px rgba(0,0,0,.5),
-    1px 0 2px rgba(0,0,0,.45),
-    -1px 0 2px rgba(0,0,0,.45);
+    0 1px 2px rgba(0,0,0,.9),
+    0 -1px 2px rgba(0,0,0,.75),
+    1px 0 2px rgba(0,0,0,.8),
+    -1px 0 2px rgba(0,0,0,.8),
+    0 0 6px rgba(0,0,0,.75),
+    0 0 12px rgba(0,0,0,.55);
 }
 .tupper-grams span { font-size: 12px; margin-left: 1px; }
 .tupper-badge {
@@ -336,6 +342,17 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
   background: #f39c3c; color: #fff;
   font-size: 11px; font-weight: 800; border-radius: 999px; padding: 2px 8px;
 }
+/* 残りわずか（総量基準）: オレンジ枠＋「残り少」バッジ */
+.tupper.low .tupper-body {
+  border: 2.5px solid #f39c3c;
+  box-shadow:
+    0 0 0 2px rgba(243,156,60,.35),
+    inset 0 6px 8px -5px rgba(20,70,70,.18),
+    inset -9px 0 15px rgba(20,70,70,.09),
+    inset 8px 0 14px rgba(255,255,255,.75),
+    inset 0 -7px 9px -5px rgba(20,70,70,.16);
+}
+.tupper.low .tupper-lid { box-shadow: 0 0 0 2.5px #f39c3c, 0 2px 3px rgba(40,30,20,.22); }
 
 /* リスト表示 */
 .flavor-list, .session-list, .plan-list, .preset-list, .history-list, .unopened-list {
@@ -539,7 +556,41 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
 .tab.active { color: var(--accent); }
 .tab.active .tab-icon { background: var(--accent-soft); }
 
-.bulk-row { display: flex; justify-content: flex-end; margin: -4px 0 6px; }
+.detail-toggle {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  background: none; border: none; border-top: 1px solid rgba(20,70,70,.12);
+  padding: 14px 2px 6px; margin-top: 14px; cursor: pointer;
+  color: var(--ink); font-size: 15px; font-weight: 700; text-align: left;
+}
+.detail-toggle .detail-summary {
+  flex: 1; font-weight: 400; font-size: 13px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.tare-row { margin: 8px 0; }
+
+.bulk-row { display: flex; justify-content: flex-end; align-items: center; gap: 10px; margin: -4px 0 6px; }
+.help-btn {
+  width: 26px; height: 26px; border-radius: 999px; cursor: pointer;
+  border: 1.5px solid var(--accent, #0d9488); background: var(--surface, #fff);
+  color: var(--accent, #0d9488); font-size: 14px; font-weight: 800; line-height: 1;
+}
+.help-list { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 12px; line-height: 1.6; }
+.help-swatch {
+  display: inline-block; width: 16px; height: 16px; border-radius: 5px;
+  vertical-align: -3px; margin-right: 6px; border: 1px solid rgba(20,70,70,.2);
+}
+.help-swatch.lid { background: linear-gradient(180deg, #2d36b4, #1d2480); }
+.help-swatch.blonde { background: #c94f38; }
+.help-swatch.dark { background: #17100b; margin-left: 4px; }
+.help-badge {
+  display: inline-block; background: rgba(255,255,255,.92); color: var(--accent);
+  border: 1px solid rgba(20,70,70,.18);
+  font-size: 11px; font-weight: 700; border-radius: 999px; padding: 2px 8px; margin-right: 6px;
+}
+.help-low {
+  display: inline-block; background: #f39c3c; color: #fff;
+  font-size: 11px; font-weight: 800; border-radius: 999px; padding: 2px 8px; margin-right: 6px;
+}
 .bulk-link {
   background: none; border: none; padding: 4px 2px; cursor: pointer;
   color: var(--accent, #0d9488); font-size: 14px; font-weight: 600;

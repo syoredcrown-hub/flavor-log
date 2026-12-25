@@ -5,6 +5,9 @@ export interface Container {
   gramsEach: number // 内容量（未開封）/ 開封時は開けた箱の内容量
   remaining: number // 開封中のみ意味を持つ
   opened: boolean
+  // 容器（タッパー）自体の重さ。量った値（容器込み）から残量を出す風袋引き用。
+  // 旧データには無いので optional。
+  tareGrams?: number
 }
 
 export interface Flavor {

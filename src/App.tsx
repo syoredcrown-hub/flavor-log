@@ -11,6 +11,7 @@ import {
   BULK_AI_PROMPT, matchCatalog, parseBulkText, repairFlavorNames, summarizeFlavorNameRepairs,
 } from './bulkImport'
 import { demoState } from './demo'
+import { exportJson, exportSessionsCsv, exportStockCsv, parseBackupJson } from './backup'
 import {
   fetchStatsEvents, insertStatsEvents, loadRemoteState, saveRemoteState,
   supabase, supabaseConfigured, type StatsEvent,
@@ -62,7 +63,7 @@ function Tupper({ flavor, capacity, low }: { flavor: Flavor; capacity: number; l
   const lid = brandColor(flavor.brand)
   const unopened = unopenedBoxes(flavor).length
   return (
-    <div className="tupper">
+    <div className={low ? 'tupper low' : 'tupper'}>
       <div className="tupper-lid" style={{ background: `linear-gradient(180deg, ${lid} 0%, ${lid} 55%, rgba(0,0,0,.28) 130%)` }}>
         <span className="tupper-abbr">{brandAbbr(flavor.brand)}</span>
       </div>
@@ -257,6 +258,12 @@ export default function App() {
   const [loginBusy, setLoginBusy] = useState(false)
   const loadedForRef = useRef<string | null>(null)
   const saveTimer = useRef<number | undefined>(undefined)
+  // 保存リビジョン（単調増加）。古い保存のリトライが新しい状態を
+  // 上書きしないよう、保存ごとに新しい番号を振る。
+  const revRef = useRef(0)
+  // 保存は1件ずつ直列に送る。送信中に来た新しい状態は最新だけ保持する。
+  const savingRef = useRef(false)
+  const pendingSaveRef = useRef<{ userId: string; state: AppState; rev: number } | null>(null)
   const stateRef = useRef(state)
   stateRef.current = state
 
@@ -280,7 +287,11 @@ export default function App() {
       loadedForRef.current = uidv
       try {
         const remote = await loadRemoteState(uidv)
-        if (remote) setState({ ...emptyState(), ...remote })
+        if (remote) {
+          // 次の保存リビジョンがサーバー側より必ず大きくなるようにする
+          revRef.current = Math.max(revRef.current, remote.rev)
+          setState({ ...emptyState(), ...remote.state })
+        }
       } catch { /* オフライン時はローカルで続行 */ }
     }
     supabase.auth.getSession().then(async ({ data }) => {
@@ -302,13 +313,43 @@ export default function App() {
     return () => sub.subscription.unsubscribe()
   }, [])
 
+  // リモート保存。失敗したら指数バックオフで最大4回まで自動リトライする。
+  // リトライ中に新しい状態が来たら古い方は捨てて最新だけ送るので、
+  // 記録＋在庫減算のような一体の更新が二重に反映されることはない。
+  const flushSave = async () => {
+    if (savingRef.current) return
+    const job = pendingSaveRef.current
+    if (!job) return
+    pendingSaveRef.current = null
+    savingRef.current = true
+    let delay = 1000
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        await saveRemoteState(job.userId, job.state, job.rev)
+        break
+      } catch {
+        // 新しい状態が待っているなら、この古い保存はもう送らない
+        if (pendingSaveRef.current) break
+        if (attempt === 3) {
+          setToast({ msg: '保存に失敗しました（通信を確認してください）。データはこの端末に残っています' })
+          break
+        }
+        await new Promise((r) => window.setTimeout(r, delay))
+        delay *= 2
+        if (pendingSaveRef.current) break
+      }
+    }
+    savingRef.current = false
+    if (pendingSaveRef.current) void flushSave()
+  }
+
   const persist = (next: AppState) => {
     localStorage.setItem(LS_KEY, JSON.stringify(next))
     if (supabase && userId && !demoMode) {
+      revRef.current = Math.max(revRef.current + 1, Date.now())
+      pendingSaveRef.current = { userId, state: next, rev: revRef.current }
       window.clearTimeout(saveTimer.current)
-      saveTimer.current = window.setTimeout(() => {
-        saveRemoteState(userId, next).catch(() => setToast({ msg: '保存に失敗しました（通信を確認してください）' }))
-      }, 600)
+      saveTimer.current = window.setTimeout(() => { void flushSave() }, 600)
     }
   }
 
@@ -587,6 +628,7 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
   const [query, setQuery] = useState('')
   const [showRegister, setShowRegister] = useState(false)
   const [showBulk, setShowBulk] = useState(false)
+  const [showHelp, setShowHelp] = useState(false)
   // メーカーごとのタブ（名前順・件数付き）
   const brandTabs = useMemo(() => {
     const counts = new Map<string, number>()
@@ -665,7 +707,21 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
       </div>
       <div className="bulk-row">
         <button className="bulk-link" onClick={() => setShowBulk(true)}>まとめて登録</button>
+        <button className="help-btn" aria-label="棚の見方" onClick={() => setShowHelp(true)}>？</button>
       </div>
+      {showHelp && (
+        <Sheet title="棚の見方" onClose={() => setShowHelp(false)}>
+          <ul className="help-list">
+            <li><span className="help-swatch lid" />蓋の色はメーカーごとに決まっています。蓋の文字はメーカーの略称です。</li>
+            <li><span className="help-swatch blonde" />中身が赤いのはブロンドリーフ、<span className="help-swatch dark" />ほぼ黒いのはダークリーフです。中身の高さは残量の目安です。</li>
+            <li>タッパーの真ん中がブランドとフレーバー名、右下の数字が開封中の残量（g）です。</li>
+            <li><span className="help-badge">未開封2</span>右上のバッジは、まだ開けていない箱の数です。</li>
+            <li><span className="help-low">残り少</span>オレンジの枠と「残り少」は、開封中＋未開封の総量が基準以下（設定で変更可）という意味です。</li>
+            <li>タッパーをタップすると、残量の変更・未開封を開ける・編集ができます。</li>
+          </ul>
+          <button className="primary-btn" onClick={() => setShowHelp(false)}>閉じる</button>
+        </Sheet>
+      )}
 
       {flavors.length === 0 && (
         state.flavors.length === 0 ? (
@@ -1428,6 +1484,12 @@ function FlavorDetail({ flavor, state, update, onBack }: {
           <div className="muted">総量 {totalGrams(flavor)}g（未開封 {unopenedGrams(flavor)}g含む）</div>
         )}
         {isLowStock(flavor, state.settings.lowStockThreshold) && <span className="low-chip">残りわずか</span>}
+        {flavor.containers.some((c) => c.opened && c.tareGrams != null) && (
+          <div className="muted">
+            容器の重さ: {flavor.containers.filter((c) => c.opened && c.tareGrams != null)
+              .map((c) => `${c.tareGrams}g`).join('、')}（残量変更で風袋引きできます）
+          </div>
+        )}
       </div>
 
       <button className="primary-btn big" onClick={() => setModal('remaining')}>残量を変更</button>
@@ -1465,6 +1527,13 @@ function FlavorDetail({ flavor, state, update, onBack }: {
           onSave={(newRemaining, reason, containerId) => {
             applyRemainingChange(update, flavor, newRemaining, reason, containerId)
             setModal(null)
+          }}
+          onSaveTare={(containerId, tareGrams) => {
+            patch((f) => ({
+              ...f,
+              containers: f.containers.map((c) =>
+                c.id === containerId ? { ...c, tareGrams } : c),
+            }), tareGrams == null ? '容器の重さを消しました' : `容器の重さを ${tareGrams}g で登録しました`)
           }} />
       )}
 
@@ -1511,30 +1580,58 @@ function FlavorDetail({ flavor, state, update, onBack }: {
   )
 }
 
-function RemainingSheet({ flavor, onClose, onSave }: {
+function RemainingSheet({ flavor, onClose, onSave, onSaveTare }: {
   flavor: Flavor; onClose: () => void
   onSave: (newRemaining: number, reason: string, containerId?: string) => void
+  onSaveTare: (containerId: string, tareGrams: number | undefined) => void
 }) {
   const opened = flavor.containers.filter((c) => c.opened)
   const [containerId, setContainerId] = useState<string | undefined>(opened[0]?.id)
   const target = opened.find((c) => c.id === containerId) ?? opened[0]
   const current = target ? target.remaining : 0
+  const tare = target?.tareGrams
   const [mode, setMode] = useState<'direct' | 'delta'>('direct')
   const [direct, setDirect] = useState(String(current))
+  // 風袋登録済みなら「量った値（容器込み）」で入力する。初期値は残量＋風袋。
+  const [measured, setMeasured] = useState(
+    tare != null ? String(round1(current + tare)) : '')
   const [delta, setDelta] = useState('0')
   const [reason, setReason] = useState('量り直した')
+  const [tareEditing, setTareEditing] = useState(false)
+  const [tareInput, setTareInput] = useState(tare != null ? String(tare) : '')
 
   const selectContainer = (id: string) => {
     setContainerId(id)
     const c = opened.find((x) => x.id === id)
     setDirect(String(c?.remaining ?? 0))
+    setMeasured(c?.tareGrams != null ? String(round1((c?.remaining ?? 0) + c.tareGrams)) : '')
+    setTareInput(c?.tareGrams != null ? String(c.tareGrams) : '')
+    setTareEditing(false)
     setDelta('0')
   }
 
-  const next = mode === 'direct'
-    ? Math.max(0, Number(direct) || 0)
-    : Math.max(0, round1(current + (Number(delta) || 0)))
+  const useMeasured = mode === 'direct' && tare != null
+  const next = mode === 'delta'
+    ? Math.max(0, round1(current + (Number(delta) || 0)))
+    : useMeasured
+      ? Math.max(0, round1((Number(measured) || 0) - tare))
+      : Math.max(0, Number(direct) || 0)
   const diff = round1(next - current)
+
+  const adjust = (d: number) => {
+    if (mode === 'delta') setDelta(String(round1((Number(delta) || 0) + d)))
+    else if (useMeasured) setMeasured(String(Math.max(0, round1((Number(measured) || 0) + d))))
+    else setDirect(String(Math.max(0, round1((Number(direct) || 0) + d))))
+  }
+
+  const saveTare = () => {
+    if (!target) return
+    const v = Number(tareInput)
+    if (!Number.isFinite(v) || v < 0) return
+    onSaveTare(target.id, round1(v))
+    setMeasured(String(round1(current + round1(v))))
+    setTareEditing(false)
+  }
 
   return (
     <Sheet title={`${flavor.name} の残量`} onClose={onClose}>
@@ -1558,12 +1655,22 @@ function RemainingSheet({ flavor, onClose, onSave }: {
       </div>
 
       {mode === 'direct' ? (
-        <>
-          <label className="field-label">はかりの数字（g）</label>
-          <input className="text-input big-input" type="number" inputMode="decimal" autoFocus
-            value={direct} onChange={(e) => setDirect(e.target.value)}
-            onFocus={(e) => e.target.select()} />
-        </>
+        useMeasured ? (
+          <>
+            <label className="field-label">量った値（容器込み・g）</label>
+            <input className="text-input big-input" type="number" inputMode="decimal" autoFocus
+              value={measured} onChange={(e) => setMeasured(e.target.value)}
+              onFocus={(e) => e.target.select()} />
+            <p className="muted">容器の重さ {tare}g を引いて、残量 {next}g になります。</p>
+          </>
+        ) : (
+          <>
+            <label className="field-label">はかりの数字（g）</label>
+            <input className="text-input big-input" type="number" inputMode="decimal" autoFocus
+              value={direct} onChange={(e) => setDirect(e.target.value)}
+              onFocus={(e) => e.target.select()} />
+          </>
+        )
       ) : (
         <>
           <label className="field-label">増減（g）</label>
@@ -1575,14 +1682,43 @@ function RemainingSheet({ flavor, onClose, onSave }: {
 
       <div className="chip-row">
         {[-10, -5, -1, 1, 5, 10].map((d) => (
-          <button key={d} className="chip" onClick={() => {
-            if (mode === 'direct') setDirect(String(Math.max(0, round1((Number(direct) || 0) + d))))
-            else setDelta(String(round1((Number(delta) || 0) + d)))
-          }}>{d > 0 ? `+${d}` : d}g</button>
+          <button key={d} className="chip" onClick={() => adjust(d)}>{d > 0 ? `+${d}` : d}g</button>
         ))}
       </div>
 
       <p className="preview">残量 {current}g → {next}g（{diff > 0 ? '+' : ''}{diff}g）になります</p>
+
+      {target && (
+        tareEditing ? (
+          <div className="tare-row">
+            <label className="field-label">容器（タッパー）の重さ（g）</label>
+            <div className="row-gap">
+              <input className="text-input grow" type="number" inputMode="decimal" autoFocus
+                placeholder="空の容器を量った値" value={tareInput}
+                onChange={(e) => setTareInput(e.target.value)}
+                onFocus={(e) => e.target.select()} />
+              <button className="secondary-btn" disabled={tareInput.trim() === ''} onClick={saveTare}>登録</button>
+              <button className="ghost-btn" onClick={() => setTareEditing(false)}>やめる</button>
+            </div>
+            {tare != null && (
+              <button className="ghost-btn danger" onClick={() => {
+                onSaveTare(target.id, undefined)
+                setTareInput('')
+                setTareEditing(false)
+              }}>容器の重さの登録を消す</button>
+            )}
+          </div>
+        ) : (
+          <button className="bulk-link" onClick={() => {
+            setTareInput(tare != null ? String(tare) : '')
+            setTareEditing(true)
+          }}>
+            {tare != null
+              ? `容器の重さ ${tare}g（変更する）`
+              : '容器の重さ（風袋）を登録すると、容器込みで量って入力できます'}
+          </button>
+        )
+      )}
 
       <label className="field-label">理由</label>
       <div className="chip-row">
@@ -2309,6 +2445,8 @@ function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
   const [hagal, setHagal] = useState(template?.hagal ?? '')
   const [shortageChoice, setShortageChoice] = useState<'open' | 'change' | 'noduct' | null>(null)
   const [showPicker, setShowPicker] = useState(false)
+  // ハガル/ヒートは「詳細」として折りたたむ。値が入っている編集・再記録では開いておく。
+  const [showDetail, setShowDetail] = useState(Boolean(template?.heat || template?.hagal))
 
   const total = round1(items.reduce((s, i) => s + i.grams, 0))
   const ratioOf = (grams: number) => (total > 0 ? round1((grams / total) * 100) : 0)
@@ -2415,13 +2553,25 @@ function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
         </div>
       )}
 
-      <PresetPicker label="ヒートマネジメント" kind="heat" value={heat} state={state} update={update} onChange={setHeat} />
-      <PresetPicker label="ハガル" kind="hagal" value={hagal} state={state} update={update} onChange={setHagal} />
-
       <label className="field-label">評価</label>
       <Stars value={rating} onChange={setRating} />
       <label className="field-label">メモ</label>
       <textarea className="text-input" rows={2} value={memo} onChange={(e) => setMemo(e.target.value)} />
+
+      <button type="button" className="detail-toggle" aria-expanded={showDetail}
+        onClick={() => setShowDetail((v) => !v)}>
+        <span>詳細（ハガル・ヒート）</span>
+        {!showDetail && (heat || hagal) && (
+          <span className="muted detail-summary">{[hagal, heat].filter(Boolean).join(' / ')}</span>
+        )}
+        <span aria-hidden="true">{showDetail ? '▴' : '▾'}</span>
+      </button>
+      {showDetail && (
+        <>
+          <PresetPicker label="ヒートマネジメント" kind="heat" value={heat} state={state} update={update} onChange={setHeat} />
+          <PresetPicker label="ハガル" kind="hagal" value={hagal} state={state} update={update} onChange={setHagal} />
+        </>
+      )}
 
       {shortageChoice && shortages.length > 0 && (
         <div className="shortage-box">
@@ -2674,6 +2824,55 @@ function StatsViewer({ onClose }: { onClose: () => void }) {
   )
 }
 
+// バックアップ: 在庫CSV／記録CSV／全データJSONの書き出しと、JSONの取り込み（復元）。
+// 取り込みは今のデータを置き換えるので確認を挟み、取り消しトーストでも戻せる。
+function BackupSection({ state, update }: { state: AppState; update: Update }) {
+  const fileRef = useRef<HTMLInputElement>(null)
+  const [error, setError] = useState('')
+
+  const importFile = async (file: File) => {
+    setError('')
+    const imported = parseBackupJson(await file.text())
+    if (!imported) {
+      setError('このファイルは読み込めませんでした。書き出したバックアップJSONを選んでください。')
+      return
+    }
+    const ok = confirm(
+      `バックアップを取り込みますか？\n` +
+      `フレーバー${imported.flavors.length}件・記録${imported.sessions.length}件で、今のデータを置き換えます。`,
+    )
+    if (!ok) return
+    update(() => imported, 'バックアップを取り込みました', true)
+  }
+
+  return (
+    <div>
+      <h3>データを書き出す</h3>
+      <p className="muted">
+        在庫と記録をファイルに保存できます。JSONは全データのバックアップで、
+        あとから取り込んで復元できます。
+      </p>
+      <div className="col-gap">
+        <button className="secondary-btn" onClick={() => exportStockCsv(state)}>在庫CSVをダウンロード</button>
+        <button className="secondary-btn" onClick={() => exportSessionsCsv(state)}>記録CSVをダウンロード</button>
+        <button className="secondary-btn" onClick={() => exportJson(state)}>全データJSONをダウンロード</button>
+        <button className="ghost-btn" onClick={() => fileRef.current?.click()}>
+          バックアップJSONを取り込む（復元）
+        </button>
+      </div>
+      <input
+        ref={fileRef} type="file" accept=".json,application/json" hidden
+        onChange={(e) => {
+          const f = e.target.files?.[0]
+          e.target.value = ''
+          if (f) void importFile(f)
+        }}
+      />
+      {error && <p className="warn">{error}</p>}
+    </div>
+  )
+}
+
 function SettingsTab({ state, update, userId, demoMode }: {
   state: AppState; update: Update; userId: string | null; demoMode: boolean
 }) {
@@ -2730,6 +2929,8 @@ function SettingsTab({ state, update, userId, demoMode }: {
       {showStats && <StatsViewer onClose={() => setShowStats(false)} />}
 
       <FlavorNameRepairCheck state={state} update={update} />
+
+      <BackupSection state={state} update={update} />
 
       <h3>アカウント</h3>
       {demoMode && <p className="muted">デモモードです。データはこの端末の中だけに保存されます。</p>}

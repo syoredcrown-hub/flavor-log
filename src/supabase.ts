@@ -18,7 +18,17 @@ export const supabase: SupabaseClient | null = supabaseConfigured
 
 // データは user_state テーブルにユーザーごとの JSON として保存する。
 // Row Level Security で本人の行だけ読み書きできる（supabase/schema.sql 参照）。
-export async function loadRemoteState(userId: string): Promise<AppState | null> {
+//
+// 保存の冪等性: state JSON に __rev（単調増加のリビジョン）を埋め込む。
+// 保存前にサーバー側の __rev を確認し、自分より新しい（または同じ）
+// リビジョンが既に保存されていれば上書きしない。
+// これで「通信エラーでリトライした古い保存」が新しい状態を巻き戻したり、
+// 記録保存＋在庫減算が二重に反映されたりしない。
+type StoredState = AppState & { __rev?: number }
+
+export async function loadRemoteState(
+  userId: string,
+): Promise<{ state: AppState; rev: number } | null> {
   if (!supabase) return null
   const { data, error } = await supabase
     .from('user_state')
@@ -26,14 +36,29 @@ export async function loadRemoteState(userId: string): Promise<AppState | null> 
     .eq('user_id', userId)
     .maybeSingle()
   if (error) throw error
-  return (data?.state as AppState) ?? null
+  const stored = data?.state as StoredState | undefined
+  if (!stored) return null
+  const { __rev, ...state } = stored
+  return { state: state as AppState, rev: __rev ?? 0 }
 }
 
-export async function saveRemoteState(userId: string, state: AppState): Promise<void> {
+export async function saveRemoteState(
+  userId: string, state: AppState, rev: number,
+): Promise<void> {
   if (!supabase) return
+  // 既に同じ／新しいリビジョンが保存済みなら何もしない（再送しても安全）
+  const { data, error: readError } = await supabase
+    .from('user_state')
+    .select('state')
+    .eq('user_id', userId)
+    .maybeSingle()
+  if (readError) throw readError
+  const currentRev = (data?.state as StoredState | undefined)?.__rev ?? 0
+  if (currentRev >= rev) return
+  const stored: StoredState = { ...state, __rev: rev }
   const { error } = await supabase
     .from('user_state')
-    .upsert({ user_id: userId, state, updated_at: new Date().toISOString() })
+    .upsert({ user_id: userId, state: stored, updated_at: new Date().toISOString() })
   if (error) throw error
 }
 
