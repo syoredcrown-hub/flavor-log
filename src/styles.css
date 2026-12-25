@@ -447,9 +447,50 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
   background: linear-gradient(180deg, rgba(246, 249, 250, 0), var(--bg) 32%);
 }
 .form-actions .primary-btn { margin: 0; }
+.form-actions-note {
+  text-align: center; font-size: 14px; font-weight: 700; color: var(--accent);
+  padding: 4px 0 8px; animation: unopened-pop .35s ease;
+}
 .unopened-list li, .unopened-row, .preset-list li {
   display: flex; justify-content: space-between; align-items: center;
   padding: 10px 2px; border-bottom: 1px solid var(--line);
+}
+
+/* 未開封ストック欄: ひとまとまりの箱にして、合計を常時表示する。
+   追加結果が画面外に出て気づけない問題への対策。 */
+.unopened-box {
+  margin-top: 18px; padding: 14px 14px 6px;
+  background: var(--surface); border: 1.5px solid var(--line); border-radius: 18px;
+  scroll-margin-bottom: 96px; /* 固定の保存ボタンに隠れない位置まで寄せる */
+}
+.unopened-head {
+  display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  flex-wrap: wrap;
+}
+.unopened-title { font-weight: 700; font-size: 15px; }
+.unopened-summary {
+  font-size: 13.5px; font-weight: 700; color: var(--sub);
+  background: var(--bg); border-radius: 999px; padding: 4px 12px;
+  font-variant-numeric: tabular-nums;
+}
+.unopened-summary.on {
+  color: #fff; background: var(--accent);
+  animation: unopened-pop .35s ease;
+}
+.unopened-empty { margin: 4px 0 10px; }
+.chip-count {
+  margin-left: 8px; padding: 1px 8px; border-radius: 999px;
+  background: rgba(255,255,255,.28); font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+.unopened-list li.just-added { animation: unopened-flash 1s ease; border-radius: 10px; }
+@keyframes unopened-pop {
+  0% { transform: scale(1.14); }
+  100% { transform: scale(1); }
+}
+@keyframes unopened-flash {
+  0% { background: var(--accent-soft); }
+  100% { background: transparent; }
 }
 .preview { font-size: 18px; font-weight: 700; text-align: center; }
 

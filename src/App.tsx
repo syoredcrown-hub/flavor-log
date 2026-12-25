@@ -1196,6 +1196,10 @@ function FlavorForm({ title, initial, onClose, onSave }: {
   const [unopened, setUnopened] = useState<{ gramsEach: number; count: number }[]>(
     initial ? unopenedSummary(initial) : [])
   const [freeSize, setFreeSize] = useState('')
+  // 未開封欄はフォーム下部にあるため、追加結果が画面外に出て気づきにくい。
+  // 追加した行を光らせ、欄全体が画面内に収まる位置まで寄せる。
+  const unopenedBoxRef = useRef<HTMLDivElement>(null)
+  const [lastAdded, setLastAdded] = useState<{ grams: number; at: number } | null>(null)
 
   useEffect(() => { loadCatalog().then(({ entries }) => setCatalog(entries)) }, [])
 
@@ -1279,7 +1283,13 @@ function FlavorForm({ title, initial, onClose, onSave }: {
       if (ex) return u.map((x) => x.gramsEach === grams ? { ...x, count: x.count + 1 } : x)
       return [...u, { gramsEach: grams, count: 1 }].sort((a, b) => a.gramsEach - b.gramsEach)
     })
+    setLastAdded({ grams, at: Date.now() })
+    // 追加した行・合計が見える位置まで寄せる（既に見えていれば動かない）
+    window.setTimeout(() =>
+      unopenedBoxRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 60)
   }
+  const unopenedTotalBoxes = unopened.reduce((a, u) => a + u.count, 0)
+  const unopenedTotalGrams = unopened.reduce((a, u) => a + u.gramsEach * u.count, 0)
 
   const save = () => {
     if (!brand.trim() || !name.trim()) return
@@ -1373,38 +1383,67 @@ function FlavorForm({ title, initial, onClose, onSave }: {
       <input className="text-input" type="number" inputMode="decimal" placeholder="例: 32.5"
         value={remaining} onChange={(e) => setRemaining(e.target.value)} />
 
-      <label className="field-label">未開封ストック</label>
-      {sizeChips.length > 0 && (
-        <div className="chip-row">
-          {sizeChips.map((s) => (
-            <button key={s.grams} className="chip" onClick={() => addUnopened(s.grams)}>
-              {s.grams}g{s.price ? ` ¥${s.price.toLocaleString()}` : ''} ＋1箱
-            </button>
-          ))}
+      <div className="unopened-box" ref={unopenedBoxRef}>
+        <div className="unopened-head">
+          <span className="unopened-title">未開封ストック</span>
+          {/* 追加済みの合計を常時表示。変わるたびに key でアニメーションを再生する */}
+          <span
+            key={`${unopenedTotalBoxes}-${unopenedTotalGrams}`}
+            className={unopenedTotalBoxes > 0 ? 'unopened-summary on' : 'unopened-summary'}
+          >
+            {unopenedTotalBoxes > 0
+              ? `${unopened.map((u) => `${u.gramsEach}g×${u.count}`).join('、')}（計${unopenedTotalBoxes}箱）`
+              : 'まだなし'}
+          </span>
         </div>
-      )}
-      <div className="row-gap">
-        <input className="text-input grow" type="number" inputMode="decimal" placeholder="内容量を自由入力 (g)"
-          value={freeSize} onChange={(e) => setFreeSize(e.target.value)} />
-        <button className="ghost-btn" onClick={() => { addUnopened(Number(freeSize)); setFreeSize('') }}>1箱足す</button>
+        {sizeChips.length > 0 && (
+          <div className="chip-row">
+            {sizeChips.map((s) => {
+              const count = unopened.find((u) => u.gramsEach === s.grams)?.count ?? 0
+              return (
+                <button key={s.grams} className={count > 0 ? 'chip on' : 'chip'}
+                  onClick={() => addUnopened(s.grams)}>
+                  {s.grams}g{s.price ? ` ¥${s.price.toLocaleString()}` : ''} ＋1箱
+                  {count > 0 && <span className="chip-count">×{count}</span>}
+                </button>
+              )
+            })}
+          </div>
+        )}
+        <div className="row-gap">
+          <input className="text-input grow" type="number" inputMode="decimal" placeholder="内容量を自由入力 (g)"
+            value={freeSize} onChange={(e) => setFreeSize(e.target.value)}
+            onFocus={() => window.setTimeout(() =>
+              unopenedBoxRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 250)} />
+          <button className="ghost-btn" onClick={() => { addUnopened(Number(freeSize)); setFreeSize('') }}>1箱足す</button>
+        </div>
+        {unopened.length > 0 ? (
+          <ul className="unopened-list">
+            {unopened.map((u) => (
+              // 同じサイズを続けて足したときも光るよう、追加時刻を key に含める
+              <li key={`${u.gramsEach}-${lastAdded?.grams === u.gramsEach ? lastAdded.at : 0}`}
+                className={lastAdded?.grams === u.gramsEach ? 'just-added' : ''}>
+                <span>{u.gramsEach}g × {u.count}箱</span>
+                <span>
+                  <button className="mini-btn" onClick={() =>
+                    setUnopened((list) => list.map((x) => x.gramsEach === u.gramsEach ? { ...x, count: x.count - 1 } : x).filter((x) => x.count > 0))
+                  }>−</button>
+                  <button className="mini-btn" onClick={() => addUnopened(u.gramsEach)}>＋</button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="muted unopened-empty">上のボタンか自由入力で、未開封の箱を足せます。</p>
+        )}
       </div>
-      {unopened.length > 0 && (
-        <ul className="unopened-list">
-          {unopened.map((u) => (
-            <li key={u.gramsEach}>
-              <span>{u.gramsEach}g × {u.count}箱</span>
-              <span>
-                <button className="mini-btn" onClick={() =>
-                  setUnopened((list) => list.map((x) => x.gramsEach === u.gramsEach ? { ...x, count: x.count - 1 } : x).filter((x) => x.count > 0))
-                }>−</button>
-                <button className="mini-btn" onClick={() => addUnopened(u.gramsEach)}>＋</button>
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
 
       <div className="form-actions">
+        {unopenedTotalBoxes > 0 && (
+          <div key={`${unopenedTotalBoxes}-${unopenedTotalGrams}`} className="form-actions-note">
+            未開封ストック {unopened.map((u) => `${u.gramsEach}g×${u.count}`).join('、')} を一緒に保存します
+          </div>
+        )}
         <button className="primary-btn" onClick={save} disabled={!brand.trim() || !name.trim()}>保存</button>
       </div>
     </Sheet>
@@ -1786,15 +1825,28 @@ function AddUnopenedSheet({ flavor, onClose, onAdd }: {
     })
   }
 
+  const totalBoxes = list.reduce((a, u) => a + u.count, 0)
   return (
     <Sheet title="未開封を追加" onClose={onClose}>
+      <div className="unopened-head">
+        <span className="unopened-title">追加する箱</span>
+        <span key={totalBoxes} className={totalBoxes > 0 ? 'unopened-summary on' : 'unopened-summary'}>
+          {totalBoxes > 0
+            ? `${list.map((u) => `${u.gramsEach}g×${u.count}`).join('、')}（計${totalBoxes}箱）`
+            : 'まだなし'}
+        </span>
+      </div>
       {entry && entry.sizes.length > 0 && (
         <div className="chip-row">
-          {entry.sizes.map((s) => (
-            <button key={s.grams} className="chip" onClick={() => add(s.grams)}>
-              {s.grams}g{s.price ? ` ¥${s.price.toLocaleString()}` : ''} ＋1箱
-            </button>
-          ))}
+          {entry.sizes.map((s) => {
+            const count = list.find((u) => u.gramsEach === s.grams)?.count ?? 0
+            return (
+              <button key={s.grams} className={count > 0 ? 'chip on' : 'chip'} onClick={() => add(s.grams)}>
+                {s.grams}g{s.price ? ` ¥${s.price.toLocaleString()}` : ''} ＋1箱
+                {count > 0 && <span className="chip-count">×{count}</span>}
+              </button>
+            )
+          })}
         </div>
       )}
       <div className="row-gap">
