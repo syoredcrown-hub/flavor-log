@@ -2873,6 +2873,160 @@ function BackupSection({ state, update }: { state: AppState; update: Update }) {
   )
 }
 
+// 風袋（容器の重さ）の一括設定。同じタッパーを複数使っている場合に、
+// 開封中の容器を複数選んで同じ重さをまとめて登録できる。
+function BulkTareSection({ state, update }: { state: AppState; update: Update }) {
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [tareText, setTareText] = useState('')
+
+  const rows = useMemo(() => {
+    const list = state.flavors
+      .filter((f) => !f.finished)
+      .flatMap((f) => {
+        const opened = f.containers.filter((c) => c.opened)
+        return opened.map((c, i) => ({
+          flavor: f,
+          container: c,
+          label: opened.length > 1 ? `容器${i + 1}` : '',
+        }))
+      })
+    return list.sort((a, b) =>
+      a.flavor.brand.localeCompare(b.flavor.brand) ||
+      a.flavor.name.localeCompare(b.flavor.name))
+  }, [state.flavors])
+
+  const visible = rows.filter((r) => matchesFlavorQuery(query, r.flavor.brand, r.flavor.name))
+  const selectedRows = rows.filter((r) => selected.has(r.container.id))
+  const overwriteCount = selectedRows.filter((r) => r.container.tareGrams != null).length
+  const deletableCount = overwriteCount
+  const tareValue = tareText.trim() === '' ? NaN : Number(tareText)
+  const tareValid = Number.isFinite(tareValue) && tareValue >= 0
+
+  const toggle = (id: string) => setSelected((prev) => {
+    const next = new Set(prev)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    return next
+  })
+  const selectVisible = (onlyUnregistered: boolean) => setSelected((prev) => {
+    const next = new Set(prev)
+    for (const r of visible) {
+      if (onlyUnregistered && r.container.tareGrams != null) continue
+      next.add(r.container.id)
+    }
+    return next
+  })
+
+  const applyAll = (value: number | undefined) => {
+    if (selected.size === 0) return
+    const ids = selected
+    update(
+      (s) => ({
+        ...s,
+        flavors: s.flavors.map((f) => ({
+          ...f,
+          containers: f.containers.map((c) =>
+            ids.has(c.id) ? { ...c, tareGrams: value } : c),
+        })),
+      }),
+      value == null
+        ? `${deletableCount}個の容器の重さの登録を消しました`
+        : `${ids.size}個の容器に風袋 ${round1(value)}g を設定しました`,
+      true,
+    )
+    setSelected(new Set())
+  }
+
+  const registeredCount = rows.filter((r) => r.container.tareGrams != null).length
+
+  return (
+    <div>
+      <h3>風袋をまとめて設定</h3>
+      <p className="muted">
+        同じタッパーを使っている容器を複数選んで、容器の重さを一気に登録できます。
+        登録すると残量変更で容器込みの量った値から残量を出せます。
+        {rows.length > 0 && `開封中${rows.length}個のうち${registeredCount}個が登録済みです。`}
+      </p>
+      <button className="secondary-btn" disabled={rows.length === 0} onClick={() => setOpen(true)}>
+        容器を選んでまとめて設定
+      </button>
+      {rows.length === 0 && <p className="muted">開封中の容器がまだありません。</p>}
+
+      {open && (
+        <Sheet title="風袋をまとめて設定" onClose={() => setOpen(false)}>
+          <label className="field-label">容器（タッパー）の重さ（g）</label>
+          <div className="row-gap">
+            <input className="text-input grow" type="number" inputMode="decimal"
+              placeholder="空の容器を量った値" value={tareText}
+              onChange={(e) => setTareText(e.target.value)}
+              onFocus={(e) => e.target.select()} />
+            <span>g</span>
+          </div>
+
+          <label className="field-label">対象の容器（開封中）</label>
+          <input className="text-input" type="search" placeholder="フレーバー・ブランドで検索（日本語OK）"
+            value={query} onChange={(e) => setQuery(e.target.value)} />
+          <div className="chip-row">
+            <button className="chip" onClick={() => selectVisible(false)}>表示中をすべて選択</button>
+            <button className="chip" onClick={() => selectVisible(true)}>表示中の未登録だけ選択</button>
+            <button className="chip" disabled={selected.size === 0}
+              onClick={() => setSelected(new Set())}>選択解除</button>
+          </div>
+          <p className="muted">
+            {selected.size}個を選択中
+            {overwriteCount > 0 && `（うち${overwriteCount}個は登録済みで上書きになります）`}
+          </p>
+
+          {visible.length === 0 ? (
+            <p className="empty">該当する開封中の容器がありません。</p>
+          ) : (
+            <ul className="tare-bulk-list">
+              {visible.map(({ flavor, container, label }) => {
+                const checked = selected.has(container.id)
+                return (
+                  <li key={container.id}>
+                    <label className={checked ? 'tare-bulk-row on' : 'tare-bulk-row'}>
+                      <input type="checkbox" className="tare-bulk-check"
+                        checked={checked} onChange={() => toggle(container.id)} />
+                      <span className="grow tare-bulk-name">
+                        <span className="tare-bulk-flavor">
+                          {flavor.name}{label && <small className="muted">（{label}）</small>}
+                        </span>
+                        <small className="muted">{flavor.brand} ・ 残量{container.remaining}g</small>
+                      </span>
+                      {container.tareGrams != null ? (
+                        <span className="badge">
+                          風袋{container.tareGrams}g{checked ? '・上書き' : ''}
+                        </span>
+                      ) : (
+                        <span className="tare-bulk-unregistered">未登録</span>
+                      )}
+                    </label>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+
+          <div className="form-actions">
+            <button className="primary-btn" disabled={selected.size === 0 || !tareValid}
+              onClick={() => applyAll(round1(tareValue))}>
+              選択した{selected.size}個に設定
+            </button>
+            <button className="ghost-btn danger tare-bulk-delete"
+              disabled={deletableCount === 0}
+              onClick={() => applyAll(undefined)}>
+              選択中の登録済み{deletableCount}個の登録を消す（未登録に戻す）
+            </button>
+          </div>
+        </Sheet>
+      )}
+    </div>
+  )
+}
+
 function SettingsTab({ state, update, userId, demoMode }: {
   state: AppState; update: Update; userId: string | null; demoMode: boolean
 }) {
@@ -2896,6 +3050,8 @@ function SettingsTab({ state, update, userId, demoMode }: {
           onCommit={(v) => setSetting('containerCapacity', v)} />
         <span>g</span>
       </div>
+
+      <BulkTareSection state={state} update={update} />
 
       <PresetManager title="ヒートマネジメントの登録" kind="heat" state={state} update={update} />
       <OwnedHagalManager state={state} update={update} />
