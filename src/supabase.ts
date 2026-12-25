@@ -46,14 +46,26 @@ export async function saveRemoteState(
   userId: string, state: AppState, rev: number,
 ): Promise<void> {
   if (!supabase) return
-  // 既に同じ／新しいリビジョンが保存済みなら何もしない（再送しても安全）
+  // 既に同じ／新しいリビジョンが保存済みなら何もしない（再送しても安全）。
+  // 確認はリビジョンだけ取得し、state全体を毎回ダウンロードしない
+  let currentRev = 0
   const { data, error: readError } = await supabase
     .from('user_state')
-    .select('state')
+    .select('rev:state->>__rev')
     .eq('user_id', userId)
     .maybeSingle()
-  if (readError) throw readError
-  const currentRev = (data?.state as StoredState | undefined)?.__rev ?? 0
+  if (readError) {
+    // JSONパス取得が使えない環境では従来通り全体を読んで確認する
+    const { data: full, error: fullError } = await supabase
+      .from('user_state')
+      .select('state')
+      .eq('user_id', userId)
+      .maybeSingle()
+    if (fullError) throw fullError
+    currentRev = (full?.state as StoredState | undefined)?.__rev ?? 0
+  } else {
+    currentRev = Number((data as { rev?: string } | null)?.rev ?? 0) || 0
+  }
   if (currentRev >= rev) return
   const stored: StoredState = { ...state, __rev: rev }
   const { error } = await supabase

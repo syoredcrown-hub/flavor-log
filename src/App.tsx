@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useEffect, useMemo, useRef, useState } from 'react'
 import type { AppState, Flavor, Leaf, Preset, PurchasePlan, Session } from './types'
 import {
   emptyState, isLowStock, LEAF_ORDER, leafLabel, openedRemaining, round1, totalGrams, uid, unopenedBoxes,
@@ -59,7 +59,7 @@ function restoreTo(f: Flavor, grams: number): Flavor {
   return { ...f, containers, updatedAt: Date.now() }
 }
 
-function Tupper({ flavor, capacity, low }: { flavor: Flavor; capacity: number; low: boolean }) {
+const Tupper = memo(function Tupper({ flavor, capacity, low }: { flavor: Flavor; capacity: number; low: boolean }) {
   const remaining = openedRemaining(flavor)
   const ratio = Math.max(0, Math.min(1, remaining / Math.max(capacity, 1)))
   const lid = brandColor(flavor.brand)
@@ -85,7 +85,7 @@ function Tupper({ flavor, capacity, low }: { flavor: Flavor; capacity: number; l
       </div>
     </div>
   )
-}
+})
 
 const TAB_ICONS: Record<Tab, React.ReactNode> = {
   stock: (
@@ -259,6 +259,10 @@ export default function App() {
   const [loginError, setLoginError] = useState(false)
   const [loginBusy, setLoginBusy] = useState(false)
   const loadedForRef = useRef<string | null>(null)
+  // 初回リモート読み込みが終わったユーザー。終わる前に編集されたら
+  // リモートの古い状態で上書きせず、編集後の状態を保存する
+  const remoteLoadedForRef = useRef<string | null>(null)
+  const editedBeforeLoadRef = useRef(false)
   const saveTimer = useRef<number | undefined>(undefined)
   // 保存リビジョン（単調増加）。古い保存のリトライが新しい状態を
   // 上書きしないよう、保存ごとに新しい番号を振る。
@@ -295,15 +299,30 @@ export default function App() {
         if (remote) {
           // 次の保存リビジョンがサーバー側より必ず大きくなるようにする
           revRef.current = Math.max(revRef.current, remote.rev)
-          setState({ ...emptyState(), ...remote.state })
+          // 読み込み中に編集されていたら、その編集を優先して保存し直す
+          if (!editedBeforeLoadRef.current) {
+            setState({ ...emptyState(), ...remote.state })
+          }
         }
       } catch { /* オフライン時はローカルで続行 */ }
+      remoteLoadedForRef.current = uidv
+      if (editedBeforeLoadRef.current) {
+        editedBeforeLoadRef.current = false
+        persistRef.current(stateRef.current)
+      }
     }
     supabase.auth.getSession().then(async ({ data }) => {
       const uidv = data.session?.user.id ?? null
       setUserId(uidv)
-      if (uidv) await loadFor(uidv)
-      setAuthReady(true)
+      // ローカルにデータがある場合は先に表示し、リモート取得は裏で行う
+      // （起動が通信待ちで止まらないように）。空のときだけ取得を待つ
+      if (uidv && stateRef.current.flavors.length === 0) {
+        await loadFor(uidv)
+        setAuthReady(true)
+      } else {
+        setAuthReady(true)
+        if (uidv) void loadFor(uidv)
+      }
     })
     // 再設定リンク（#...type=recovery）で開かれた場合も拾う
     if (window.location.hash.includes('type=recovery')) setRecoveryMode(true)
@@ -313,7 +332,7 @@ export default function App() {
       setUserId(uidv)
       // ログインした直後も、サーバーのデータを読み込む
       if (uidv) void loadFor(uidv)
-      else loadedForRef.current = null
+      else { loadedForRef.current = null; remoteLoadedForRef.current = null }
     })
     return () => sub.subscription.unsubscribe()
   }, [])
@@ -350,6 +369,11 @@ export default function App() {
 
   const persist = (next: AppState) => {
     localStorage.setItem(LS_KEY, JSON.stringify(next))
+    // 初回リモート読み込み前は保存しない（読み込み完了後にまとめて送る）
+    if (supabase && userId && !demoMode && remoteLoadedForRef.current !== userId) {
+      editedBeforeLoadRef.current = true
+      return
+    }
     if (supabase && userId && !demoMode) {
       revRef.current = Math.max(revRef.current + 1, Date.now())
       pendingSaveRef.current = { userId, state: next, rev: revRef.current }
@@ -357,6 +381,9 @@ export default function App() {
       saveTimer.current = window.setTimeout(() => { void flushSave() }, 600)
     }
   }
+
+  const persistRef = useRef(persist)
+  persistRef.current = persist
 
   const update = (fn: (s: AppState) => AppState, toastMsg?: string, undoable = false) => {
     const prev = stateRef.current
@@ -816,7 +843,7 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
       {view === 'shelf' ? (
         <div className="shelf-wrap">
           {chunk(flavors, 3).map((row, ri) => (
-            <div key={ri}>
+            <div key={ri} className="shelf-block">
               <div className="shelf-row">
                 {row.map((f) => (
                   <button key={f.id} className="shelf-item" onClick={() => onOpen(f.id)}>
