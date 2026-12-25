@@ -3093,8 +3093,8 @@ function SettingsGroup({ id, title, defaultOpen = false, children }: {
   )
 }
 
-// 持ち物画面（記録タブから開く）。持っているハガル／ヒートマネジメントと
-// 風袋の一括設定をまとめた別画面。設定タブからは切り離した。
+// 持ち物画面（記録タブから開く）。持っているハガル／ヒートマネジメントを
+// まとめた別画面。風袋の一括設定は設定タブに置く。
 function BelongingsSheet({ state, update, onClose }: {
   state: AppState; update: Update; onClose: () => void
 }) {
@@ -3102,11 +3102,9 @@ function BelongingsSheet({ state, update, onClose }: {
     <Sheet title="持ち物" onClose={onClose}>
       <p className="muted">
         持っているハガルとヒートマネジメントを登録しておくと、記録のときに選べます。
-        風袋（容器の重さ）もここでまとめて設定できます。
       </p>
       <OwnedManager kind="hagal" state={state} update={update} />
       <OwnedManager kind="heat" state={state} update={update} />
-      <BulkTareSection state={state} update={update} />
     </Sheet>
   )
 }
@@ -3133,6 +3131,8 @@ function SettingsTab({ state, update, userId, demoMode }: {
             onCommit={(v) => setSetting('containerCapacity', v)} />
           <span>g</span>
         </div>
+
+        <BulkTareSection state={state} update={update} />
       </SettingsGroup>
 
       <SettingsGroup id="data" title="データ">
