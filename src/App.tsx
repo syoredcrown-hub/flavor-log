@@ -3175,33 +3175,63 @@ function BackupSection({ state, update }: { state: AppState; update: Update }) {
   )
 }
 
+type BulkTareRow = {
+  key: string
+  flavor: Flavor
+  container: Flavor['containers'][number] | null
+  label: string
+  tareGrams: number | undefined
+  status: string
+}
+
 // 風袋（容器の重さ）の一括設定。同じタッパーを複数使っている場合に、
-// 開封中の容器を複数選んで同じ重さをまとめて登録できる。
+// フレーバー／容器を複数選んで同じ重さをまとめて登録できる。
+// 未開封ストックのみで開封中容器が無いフレーバーも一覧に出し、
+// 設定時に残量0gの開封中容器を作って保存先を用意する。
 function BulkTareSection({ state, update }: { state: AppState; update: Update }) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [tareText, setTareText] = useState('')
 
-  const rows = useMemo(() => {
-    const list = state.flavors
-      .filter((f) => !f.finished)
-      .flatMap((f) => {
-        const opened = f.containers.filter((c) => c.opened)
-        return opened.map((c, i) => ({
+  const rows = useMemo<BulkTareRow[]>(() => {
+    const list = state.flavors.flatMap<BulkTareRow>((f) => {
+      const opened = f.containers.filter((c) => c.opened)
+      const unopened = unopenedSummary(f)
+      const unopenedText = unopened
+        .map((u) => `${u.gramsEach}g×${u.count}箱`)
+        .join('、')
+      const finishedText = f.finished ? '終了・' : ''
+      if (opened.length === 0) {
+        return [{
+          key: `flavor:${f.id}`,
           flavor: f,
-          container: c,
-          label: opened.length > 1 ? `容器${i + 1}` : '',
-        }))
-      })
+          container: null,
+          label: '',
+          tareGrams: undefined,
+          status: unopened.length > 0
+            ? `${finishedText}未開封のみ（${unopenedText}）・開封中なし`
+            : `${finishedText}開封中なし・未開封なし`,
+        }]
+      }
+      return opened.map((c, i) => ({
+        key: `container:${c.id}`,
+        flavor: f,
+        container: c,
+        label: opened.length > 1 ? `容器${i + 1}` : '',
+        tareGrams: c.tareGrams,
+        status: `${finishedText}開封中 残量${c.remaining}g` +
+          (unopened.length > 0 ? `・未開封${unopenedText}` : ''),
+      }))
+    })
     return list.sort((a, b) =>
       a.flavor.brand.localeCompare(b.flavor.brand) ||
       a.flavor.name.localeCompare(b.flavor.name))
   }, [state.flavors])
 
   const visible = rows.filter((r) => matchesFlavorQuery(query, r.flavor.brand, r.flavor.name))
-  const selectedRows = rows.filter((r) => selected.has(r.container.id))
-  const overwriteCount = selectedRows.filter((r) => r.container.tareGrams != null).length
+  const selectedRows = rows.filter((r) => selected.has(r.key))
+  const overwriteCount = selectedRows.filter((r) => r.tareGrams != null).length
   const deletableCount = overwriteCount
   const tareValue = tareText.trim() === '' ? NaN : Number(tareText)
   const tareValid = Number.isFinite(tareValue) && tareValue >= 0
@@ -3215,46 +3245,75 @@ function BulkTareSection({ state, update }: { state: AppState; update: Update })
   const selectVisible = (onlyUnregistered: boolean) => setSelected((prev) => {
     const next = new Set(prev)
     for (const r of visible) {
-      if (onlyUnregistered && r.container.tareGrams != null) continue
-      next.add(r.container.id)
+      if (onlyUnregistered && r.tareGrams != null) continue
+      next.add(r.key)
     }
     return next
   })
 
   const applyAll = (value: number | undefined) => {
     if (selected.size === 0) return
-    const ids = selected
+    const containerIds = new Set(
+      selectedRows.flatMap((r) => (r.container ? [r.container.id] : [])),
+    )
+    const flavorIds = new Set(
+      selectedRows.filter((r) => !r.container).map((r) => r.flavor.id),
+    )
     update(
       (s) => ({
         ...s,
-        flavors: s.flavors.map((f) => ({
-          ...f,
-          containers: f.containers.map((c) =>
-            ids.has(c.id) ? { ...c, tareGrams: value } : c),
-        })),
+        flavors: s.flavors.map((f) => {
+          const hasSelectedContainer = f.containers.some((c) => containerIds.has(c.id))
+          if (!hasSelectedContainer && !flavorIds.has(f.id)) return f
+          const containers = f.containers.map((c) =>
+            containerIds.has(c.id) ? { ...c, tareGrams: value } : c)
+          if (value == null || !flavorIds.has(f.id)) return { ...f, containers }
+          if (!containers.some((c) => c.opened)) {
+            // 未開封のみ等で保存先が無い場合は、登録フォームと同様に
+            // 残量0gの開封中容器を作って風袋を保存する。
+            return {
+              ...f,
+              containers: [
+                ...containers,
+                { id: uid(), gramsEach: 50, remaining: 0, opened: true, tareGrams: value },
+              ],
+            }
+          }
+          // 選択後に開封中容器ができた場合は、容器を増やさず先頭の容器へ保存する。
+          let applied = false
+          return {
+            ...f,
+            containers: containers.map((c) => {
+              if (applied || !c.opened) return c
+              applied = true
+              return { ...c, tareGrams: value }
+            }),
+          }
+        }),
       }),
       value == null
-        ? `${deletableCount}個の容器の重さの登録を消しました`
-        : `${ids.size}個の容器に風袋 ${round1(value)}g を設定しました`,
+        ? `${deletableCount}件の容器の重さの登録を消しました`
+        : `${selected.size}件に風袋 ${round1(value)}g を設定しました`,
       true,
     )
     setSelected(new Set())
   }
 
-  const registeredCount = rows.filter((r) => r.container.tareGrams != null).length
+  const registeredCount = rows.filter((r) => r.tareGrams != null).length
 
   return (
     <div>
       <h3>風袋をまとめて設定</h3>
       <p className="muted">
-        同じタッパーを使っている容器を複数選んで、容器の重さを一気に登録できます。
+        同じタッパーを使っているフレーバーを複数選んで、容器の重さを一気に登録できます。
+        未開封のみのフレーバーも表示します。
         登録すると残量変更で容器込みの量った値から残量を出せます。
-        {rows.length > 0 && `開封中${rows.length}個のうち${registeredCount}個が登録済みです。`}
+        {rows.length > 0 && `全${rows.length}件のうち${registeredCount}件が登録済みです。`}
       </p>
       <button className="secondary-btn" disabled={rows.length === 0} onClick={() => setOpen(true)}>
-        容器を選んでまとめて設定
+        フレーバーを選んでまとめて設定
       </button>
-      {rows.length === 0 && <p className="muted">開封中の容器がまだありません。</p>}
+      {rows.length === 0 && <p className="muted">フレーバーがまだありません。</p>}
 
       {open && (
         <Sheet title="風袋をまとめて設定" onClose={() => setOpen(false)}>
@@ -3267,7 +3326,7 @@ function BulkTareSection({ state, update }: { state: AppState; update: Update })
             <span>g</span>
           </div>
 
-          <label className="field-label">対象の容器（開封中）</label>
+          <label className="field-label">対象のフレーバー・容器</label>
           <input className="text-input" type="search" placeholder="フレーバー・ブランドで検索（日本語OK）"
             value={query} onChange={(e) => setQuery(e.target.value)} />
           <div className="chip-row">
@@ -3277,30 +3336,30 @@ function BulkTareSection({ state, update }: { state: AppState; update: Update })
               onClick={() => setSelected(new Set())}>選択解除</button>
           </div>
           <p className="muted">
-            {selected.size}個を選択中
-            {overwriteCount > 0 && `（うち${overwriteCount}個は登録済みで上書きになります）`}
+            {selected.size}件を選択中
+            {overwriteCount > 0 && `（うち${overwriteCount}件は登録済みで上書きになります）`}
           </p>
 
           {visible.length === 0 ? (
-            <p className="empty">該当する開封中の容器がありません。</p>
+            <p className="empty">該当するフレーバーがありません。</p>
           ) : (
             <ul className="tare-bulk-list">
-              {visible.map(({ flavor, container, label }) => {
-                const checked = selected.has(container.id)
+              {visible.map(({ key, flavor, label, status, tareGrams }) => {
+                const checked = selected.has(key)
                 return (
-                  <li key={container.id}>
+                  <li key={key}>
                     <label className={checked ? 'tare-bulk-row on' : 'tare-bulk-row'}>
                       <input type="checkbox" className="tare-bulk-check"
-                        checked={checked} onChange={() => toggle(container.id)} />
+                        checked={checked} onChange={() => toggle(key)} />
                       <span className="grow tare-bulk-name">
                         <span className="tare-bulk-flavor">
                           {flavor.name}{label && <small className="muted">（{label}）</small>}
                         </span>
-                        <small className="muted">{flavor.brand} ・ 残量{container.remaining}g</small>
+                        <small className="muted">{flavor.brand} ・ {status}</small>
                       </span>
-                      {container.tareGrams != null ? (
+                      {tareGrams != null ? (
                         <span className="badge">
-                          風袋{container.tareGrams}g{checked ? '・上書き' : ''}
+                          風袋{tareGrams}g{checked ? '・上書き' : ''}
                         </span>
                       ) : (
                         <span className="tare-bulk-unregistered">未登録</span>
@@ -3315,12 +3374,12 @@ function BulkTareSection({ state, update }: { state: AppState; update: Update })
           <div className="form-actions">
             <button className="primary-btn" disabled={selected.size === 0 || !tareValid}
               onClick={() => applyAll(round1(tareValue))}>
-              選択した{selected.size}個に設定
+              選択した{selected.size}件に設定
             </button>
             <button className="ghost-btn danger tare-bulk-delete"
               disabled={deletableCount === 0}
               onClick={() => applyAll(undefined)}>
-              選択中の登録済み{deletableCount}個の登録を消す（未登録に戻す）
+              選択中の登録済み{deletableCount}件の登録を消す（未登録に戻す）
             </button>
           </div>
         </Sheet>
