@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { AppState, Flavor, Leaf, Preset, PurchasePlan, Session } from './types'
 import {
-  emptyState, isLowStock, openedRemaining, round1, uid, unopenedBoxes, unopenedSummary,
+  emptyState, isLowStock, openedRemaining, round1, totalGrams, uid, unopenedBoxes,
+  unopenedGrams, unopenedSummary,
 } from './types'
 import { brandAbbr, brandColor, loadCatalog, type CatalogEntry } from './catalog'
 import { BOWL_MAKERS, bowlLabel } from './bowls'
@@ -602,7 +603,7 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
       matchesFlavorQuery(query, f.brand, f.name))
     const sorted = [...list]
     if (sort === 'brand') sorted.sort((a, b) => a.brand.localeCompare(b.brand) || a.name.localeCompare(b.name))
-    if (sort === 'remaining') sorted.sort((a, b) => openedRemaining(a) - openedRemaining(b))
+    if (sort === 'remaining') sorted.sort((a, b) => totalGrams(a) - totalGrams(b))
     if (sort === 'recent') sorted.sort((a, b) => b.updatedAt - a.updatedAt)
     if (sort === 'manual') sorted.sort((a, b) => a.sortOrder - b.sortOrder)
     return sorted
@@ -656,7 +657,7 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
         <label className="muted">並び替え</label>
         <select className="select" value={sort} onChange={(e) => setSort(e.target.value as StockSort)}>
           <option value="brand">ブランド順</option>
-          <option value="remaining">残量が少ない順</option>
+          <option value="remaining">総量が少ない順</option>
           <option value="recent">最近使った順</option>
           <option value="manual">手動</option>
         </select>
@@ -1365,6 +1366,9 @@ function FlavorDetail({ flavor, state, update, onBack }: {
         <div className="muted">
           未開封: {summary.length ? summary.map((u) => `${u.gramsEach}g×${u.count}`).join('、') : 'なし'}
         </div>
+        {summary.length > 0 && (
+          <div className="muted">総量 {totalGrams(flavor)}g（未開封 {unopenedGrams(flavor)}g含む）</div>
+        )}
         {isLowStock(flavor, state.settings.lowStockThreshold) && <span className="low-chip">残りわずか</span>}
       </div>
 
@@ -2418,7 +2422,7 @@ function ShoppingTab({ state, update, onOpen }: {
       {low.length === 0 && (
         <EmptyCard
           title="残りわずかのフレーバーはありません"
-          text={`残量が${state.settings.lowStockThreshold}g以下で未開封ストックもないフレーバーが、ここに候補として出ます。`}
+          text={`開封中と未開封を合わせた総量が${state.settings.lowStockThreshold}g以下のフレーバーが、ここに候補として出ます。`}
         />
       )}
       <ul className="flavor-list">
@@ -2430,7 +2434,12 @@ function ShoppingTab({ state, update, onOpen }: {
                 <span className="flavor-row-name">{f.name}</span>
                 <span className="muted">{f.brand}</span>
               </span>
-              <span className="flavor-row-grams">{openedRemaining(f)}<small>g</small></span>
+              <span className="flavor-row-grams">
+                {openedRemaining(f)}<small>g</small>
+                {unopenedBoxes(f).length > 0 && (
+                  <small className="muted"> 総量{totalGrams(f)}g</small>
+                )}
+              </span>
             </button>
             {!plannedIds.has(f.id) && (
               <button className="secondary-btn" onClick={() =>
@@ -2601,7 +2610,7 @@ function SettingsTab({ state, update, userId, demoMode }: {
       <div className="row-gap">
         <NumberSetting value={state.settings.lowStockThreshold} min={0}
           onCommit={(v) => setSetting('lowStockThreshold', v)} />
-        <span>g以下（未開封がないとき）で「残り少」</span>
+        <span>g以下（開封中＋未開封の総量）で「残り少」</span>
       </div>
 
       <h3>表示</h3>

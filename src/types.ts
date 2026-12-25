@@ -106,7 +106,15 @@ export const unopenedSummary = (f: Flavor) => {
   return [...map.entries()].sort((a, b) => a[0] - b[0]).map(([g, n]) => ({ gramsEach: g, count: n }))
 }
 
+// 未開封ストックの内容量合計
+export const unopenedGrams = (f: Flavor) =>
+  round1(unopenedBoxes(f).reduce((s, c) => s + c.gramsEach, 0))
+
+// 総量 = 開封中の残量 + 未開封の内容量。並び替え・残りわずか判定・買い足し候補はこれで見る
+export const totalGrams = (f: Flavor) =>
+  round1(openedRemaining(f) + unopenedGrams(f))
+
 export const isLowStock = (f: Flavor, threshold: number) =>
-  !f.finished && unopenedBoxes(f).length === 0 && openedRemaining(f) <= threshold
+  !f.finished && totalGrams(f) <= threshold
 
 export const round1 = (n: number) => Math.round(n * 10) / 10
