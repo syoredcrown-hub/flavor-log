@@ -587,8 +587,6 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
   const [query, setQuery] = useState('')
   const [showRegister, setShowRegister] = useState(false)
   const [showBulk, setShowBulk] = useState(false)
-  const [remainingFor, setRemainingFor] = useState<string | null>(null)
-  const remainingFlavor = state.flavors.find((f) => f.id === remainingFor) ?? null
   // メーカーごとのタブ（名前順・件数付き）
   const brandTabs = useMemo(() => {
     const counts = new Map<string, number>()
@@ -693,16 +691,9 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
             <div key={ri}>
               <div className="shelf-row">
                 {row.map((f) => (
-                  <div key={f.id} className="shelf-cell">
-                    <button className="shelf-item" onClick={() => onOpen(f.id)}>
-                      <Tupper flavor={f} capacity={state.settings.containerCapacity} low={isLowStock(f, state.settings.lowStockThreshold)} />
-                    </button>
-                    <button
-                      className="shelf-remaining-btn"
-                      onClick={() => setRemainingFor(f.id)}
-                      aria-label={`${f.name}の残量を変更`}
-                    >✎ 残量</button>
-                  </div>
+                  <button key={f.id} className="shelf-item" onClick={() => onOpen(f.id)}>
+                    <Tupper flavor={f} capacity={state.settings.containerCapacity} low={isLowStock(f, state.settings.lowStockThreshold)} />
+                  </button>
                 ))}
               </div>
               <div className="shelf-plank" />
@@ -725,11 +716,6 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
                   {isLowStock(f, state.settings.lowStockThreshold) && <span className="low-chip">残り少</span>}
                 </span>
               </button>
-              <button
-                className="row-remaining-btn"
-                onClick={() => setRemainingFor(f.id)}
-                aria-label={`${f.name}の残量を変更`}
-              >✎ 残量</button>
               {sort === 'manual' && (
                 <span className="move-btns">
                   <button onClick={() => move(f.id, -1)} aria-label="上へ">↑</button>
@@ -763,17 +749,6 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
           state={state}
           update={update}
           onClose={() => setShowBulk(false)}
-        />
-      )}
-
-      {remainingFlavor && (
-        <RemainingSheet
-          flavor={remainingFlavor}
-          onClose={() => setRemainingFor(null)}
-          onSave={(newRemaining, reason, containerId) => {
-            applyRemainingChange(update, remainingFlavor, newRemaining, reason, containerId)
-            setRemainingFor(null)
-          }}
         />
       )}
     </section>
