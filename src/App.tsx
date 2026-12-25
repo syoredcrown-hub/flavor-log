@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { AppState, Flavor, Leaf, Preset, PurchasePlan, Session } from './types'
 import {
-  emptyState, isLowStock, leafLabel, openedRemaining, round1, totalGrams, uid, unopenedBoxes,
+  emptyState, isLowStock, LEAF_ORDER, leafLabel, openedRemaining, round1, totalGrams, uid, unopenedBoxes,
   unopenedGrams, unopenedSummary,
 } from './types'
 import { brandAbbr, brandColor, loadCatalog, type CatalogEntry } from './catalog'
@@ -20,7 +20,8 @@ import {
 
 type Tab = 'stock' | 'record' | 'shopping' | 'settings'
 type StockView = 'list' | 'shelf'
-type StockSort = 'brand' | 'remaining' | 'recent' | 'manual'
+type StockSort = 'brand' | 'leaf' | 'remaining' | 'recent' | 'manual'
+type StockLeaf = '' | Leaf
 type SessionSort = 'new' | 'starDesc' | 'starAsc' | 'old'
 
 const LS_KEY = 'flavor-log-state-v1'
@@ -274,11 +275,14 @@ export default function App() {
   const [stockView, setStockView] = useState<StockView>(prefs.stockView ?? 'shelf')
   const [stockSort, setStockSort] = useState<StockSort>(prefs.stockSort ?? 'brand')
   const [stockBrand, setStockBrand] = useState<string>(prefs.stockBrand ?? '')
+  const [stockLeaf, setStockLeaf] = useState<StockLeaf>(
+    LEAF_ORDER.includes(prefs.stockLeaf) ? prefs.stockLeaf : '',
+  )
   const [sessionSort, setSessionSort] = useState<SessionSort>(prefs.sessionSort ?? 'new')
 
   useEffect(() => {
-    localStorage.setItem(LS_PREF, JSON.stringify({ stockView, stockSort, stockBrand, sessionSort }))
-  }, [stockView, stockSort, stockBrand, sessionSort])
+    localStorage.setItem(LS_PREF, JSON.stringify({ stockView, stockSort, stockBrand, stockLeaf, sessionSort }))
+  }, [stockView, stockSort, stockBrand, stockLeaf, sessionSort])
 
   // Supabase 認証
   useEffect(() => {
@@ -583,7 +587,7 @@ export default function App() {
           <StockTab
             state={state} update={update} view={stockView} setView={setStockView}
             sort={stockSort} setSort={setStockSort}
-            brand={stockBrand} setBrand={setStockBrand} onOpen={setDetailId}
+            brand={stockBrand} setBrand={setStockBrand} leaf={stockLeaf} setLeaf={setStockLeaf} onOpen={setDetailId}
           />
         ) : tab === 'record' ? (
           <RecordTab
@@ -621,36 +625,66 @@ export default function App() {
 
 type Update = (fn: (s: AppState) => AppState, toastMsg?: string, undoable?: boolean) => void
 
-function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand, onOpen }: {
+function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand, leaf, setLeaf, onOpen }: {
   state: AppState; update: Update; view: StockView; setView: (v: StockView) => void
   sort: StockSort; setSort: (s: StockSort) => void
-  brand: string; setBrand: (b: string) => void; onOpen: (id: string) => void
+  brand: string; setBrand: (b: string) => void
+  leaf: StockLeaf; setLeaf: (l: StockLeaf) => void; onOpen: (id: string) => void
 }) {
   const [query, setQuery] = useState('')
   const [showRegister, setShowRegister] = useState(false)
   const [showBulk, setShowBulk] = useState(false)
   const [showHelp, setShowHelp] = useState(false)
-  // メーカーごとのタブ（名前順・件数付き）
-  const brandTabs = useMemo(() => {
+  const [showBrandPicker, setShowBrandPicker] = useState(false)
+  // 登録のあるメーカー一覧（選択中のメーカーが無くなっていないかの確認用）
+  const allBrands = useMemo(
+    () => [...new Set(state.flavors.map((f) => f.brand))],
+    [state.flavors],
+  )
+  // 選択中のブランドが無くなっていたら「すべて」として扱う
+  const activeBrand = allBrands.includes(brand) ? brand : ''
+  // 種類チップの件数は、選択中メーカーの中の数（組み合わせた結果が分かるように）
+  const leafCounts = useMemo(() => {
+    const counts = new Map<Leaf, number>()
+    for (const f of state.flavors) {
+      if (activeBrand && f.brand !== activeBrand) continue
+      counts.set(f.leaf, (counts.get(f.leaf) ?? 0) + 1)
+    }
+    return counts
+  }, [state.flavors, activeBrand])
+  const leafTotal = [...leafCounts.values()].reduce((sum, n) => sum + n, 0)
+  // メーカー選択シートの候補。件数は選択中の種類の中の数で、多い順に並べる
+  // （よく使うメーカーが上に来るので、横スクロールで探さなくてよい）
+  const brandOptions = useMemo(() => {
     const counts = new Map<string, number>()
-    for (const f of state.flavors) counts.set(f.brand, (counts.get(f.brand) ?? 0) + 1)
+    for (const f of state.flavors) {
+      if (leaf && f.leaf !== leaf) continue
+      counts.set(f.brand, (counts.get(f.brand) ?? 0) + 1)
+    }
     return [...counts.entries()]
       .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => a.name.localeCompare(b.name))
-  }, [state.flavors])
-  // 選択中のブランドが無くなっていたら「すべて」として扱う
-  const activeBrand = brandTabs.some((b) => b.name === brand) ? brand : ''
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+  }, [state.flavors, leaf])
+  const brandOptionTotal = brandOptions.reduce((sum, b) => sum + b.count, 0)
+  // メーカー×種類の絞り込み件数（検索語は除く）。ボタンに常時表示する
+  const filterCount = leaf ? (leafCounts.get(leaf) ?? 0) : leafTotal
   const flavors = useMemo(() => {
     const list = state.flavors.filter((f) =>
       (!activeBrand || f.brand === activeBrand) &&
+      (!leaf || f.leaf === leaf) &&
       matchesFlavorQuery(query, f.brand, f.name))
     const sorted = [...list]
     if (sort === 'brand') sorted.sort((a, b) => a.brand.localeCompare(b.brand) || a.name.localeCompare(b.name))
+    if (sort === 'leaf') {
+      sorted.sort((a, b) =>
+        LEAF_ORDER.indexOf(a.leaf) - LEAF_ORDER.indexOf(b.leaf) ||
+        a.brand.localeCompare(b.brand) || a.name.localeCompare(b.name))
+    }
     if (sort === 'remaining') sorted.sort((a, b) => totalGrams(a) - totalGrams(b))
     if (sort === 'recent') sorted.sort((a, b) => b.updatedAt - a.updatedAt)
     if (sort === 'manual') sorted.sort((a, b) => a.sortOrder - b.sortOrder)
     return sorted
-  }, [state.flavors, query, sort, activeBrand])
+  }, [state.flavors, query, sort, activeBrand, leaf])
 
   const move = (id: string, dir: -1 | 1) => {
     update((s) => {
@@ -667,27 +701,59 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
   return (
     <section>
       <FlavorNameRepairNotice state={state} update={update} />
-      {brandTabs.length > 0 && (
-        <div className="brand-tabs" role="tablist" aria-label="メーカーで絞り込み">
-          <button
-            role="tab" aria-selected={activeBrand === ''}
-            className={`brand-tab${activeBrand === '' ? ' on' : ''}`}
-            onClick={() => setBrand('')}
-          >
-            すべて<span className="brand-tab-count">{state.flavors.length}</span>
-          </button>
-          {brandTabs.map((b) => (
+      {state.flavors.length > 0 && (
+        <>
+          <div className="stock-filter">
             <button
-              key={b.name}
-              role="tab" aria-selected={activeBrand === b.name}
-              className={`brand-tab${activeBrand === b.name ? ' on' : ''}`}
-              onClick={() => setBrand(b.name)}
+              className={`brand-pick-btn${activeBrand ? ' on' : ''}`}
+              onClick={() => setShowBrandPicker(true)}
+              aria-haspopup="dialog"
             >
-              <span className="brand-tab-dot" style={{ background: brandColor(b.name) }} />
-              {b.name}<span className="brand-tab-count">{b.count}</span>
+              <span className="brand-pick-label">メーカー</span>
+              {activeBrand && (
+                <span className="brand-tab-dot" style={{ background: brandColor(activeBrand) }} />
+              )}
+              <span className="brand-pick-name">{activeBrand || 'すべて'}</span>
+              <span className="brand-tab-count">{filterCount}</span>
+              <span className="brand-pick-chevron" aria-hidden="true">▾</span>
             </button>
-          ))}
-        </div>
+            {activeBrand && (
+              <button className="filter-clear" onClick={() => setBrand('')}>
+                ✕ 解除
+              </button>
+            )}
+          </div>
+          <div className="leaf-tabs" role="tablist" aria-label="種類で絞り込み">
+            <button
+              role="tab" aria-selected={leaf === ''}
+              className={`leaf-tab${leaf === '' ? ' on' : ''}`}
+              onClick={() => setLeaf('')}
+            >
+              すべて<span className="brand-tab-count">{leafTotal}</span>
+            </button>
+            {LEAF_ORDER.map((l) => (
+              <button
+                key={l}
+                role="tab" aria-selected={leaf === l}
+                className={`leaf-tab${leaf === l ? ' on' : ''}`}
+                onClick={() => setLeaf(l)}
+              >
+                <span className={`leaf-dot ${l}`} />
+                {leafLabel(l)}<span className="brand-tab-count">{leafCounts.get(l) ?? 0}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+      {showBrandPicker && (
+        <BrandPickerSheet
+          options={brandOptions}
+          total={brandOptionTotal}
+          activeBrand={activeBrand}
+          leaf={leaf}
+          onSelect={(name) => { setBrand(name); setShowBrandPicker(false) }}
+          onClose={() => setShowBrandPicker(false)}
+        />
       )}
       <div className="toolbar">
         <input className="text-input grow" placeholder="フレーバーを検索（日本語でも可）" value={query} onChange={(e) => setQuery(e.target.value)} />
@@ -700,6 +766,7 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
         <label className="muted">並び替え</label>
         <select className="select" value={sort} onChange={(e) => setSort(e.target.value as StockSort)}>
           <option value="brand">ブランド順</option>
+          <option value="leaf">種類順</option>
           <option value="remaining">総量が少ない順</option>
           <option value="recent">最近使った順</option>
           <option value="manual">手動</option>
@@ -737,7 +804,11 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
             title="見つかりませんでした"
             text={query
               ? `「${query}」に合うフレーバーはありません。検索のことばを変えてみてください。`
-              : `${activeBrand} のフレーバーはまだありません。「すべて」タブで全体を見られます。`}
+              : 'このメーカーと種類の組み合わせでは、まだフレーバーがありません。絞り込みを外すと全体を見られます。'}
+            actionLabel={!query && (activeBrand || leaf) ? '絞り込みを外す' : undefined}
+            onAction={!query && (activeBrand || leaf)
+              ? () => { setBrand(''); setLeaf('') }
+              : undefined}
           />
         )
       )}
@@ -809,6 +880,78 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
         />
       )}
     </section>
+  )
+}
+
+// メーカーを選ぶシート。件数の多い順に並べ、検索（日本語読みでも可）で
+// 絞れるので、メーカーが多くても横スクロールで探さなくてよい。
+// 件数は選択中の種類の中の数（種類を選んでいなければ全体の数）。
+function BrandPickerSheet({ options, total, activeBrand, leaf, onSelect, onClose }: {
+  options: { name: string; count: number }[]
+  total: number
+  activeBrand: string
+  leaf: StockLeaf
+  onSelect: (name: string) => void
+  onClose: () => void
+}) {
+  const [query, setQuery] = useState('')
+  const shown = useMemo(() => {
+    if (!query.trim()) return options
+    return options
+      .map((b) => ({ ...b, rank: brandSearchRank(query, b.name) }))
+      .filter((b) => b.rank !== Infinity)
+      .sort((a, b) => a.rank - b.rank || b.count - a.count || a.name.localeCompare(b.name))
+  }, [options, query])
+  return (
+    <Sheet title="メーカーを選ぶ" onClose={onClose}>
+      <input
+        className="text-input" placeholder="メーカーを検索（日本語でも可）"
+        value={query} onChange={(e) => setQuery(e.target.value)}
+      />
+      {leaf && (
+        <p className="muted picker-guide">
+          件数は「{leafLabel(leaf)}」の中の数です。
+        </p>
+      )}
+      <ul className="picker-list">
+        <li>
+          <button
+            className={`picker-row${activeBrand === '' ? ' on' : ''}`}
+            onClick={() => onSelect('')}
+          >
+            <span className="picker-row-main">
+              <span className="picker-row-name">すべてのメーカー</span>
+            </span>
+            <span className="picker-row-meta">
+              <span className="brand-tab-count">{total}</span>
+              {activeBrand === '' && <span className="picker-check" aria-hidden="true">✓</span>}
+            </span>
+          </button>
+        </li>
+        {shown.map((b) => (
+          <li key={b.name}>
+            <button
+              className={`picker-row${activeBrand === b.name ? ' on' : ''}`}
+              onClick={() => onSelect(b.name)}
+            >
+              <span className="picker-row-main">
+                <span className="brand-tab-dot" style={{ background: brandColor(b.name) }} />
+                <span className="picker-row-name">{b.name}</span>
+              </span>
+              <span className="picker-row-meta">
+                <span className="brand-tab-count">{b.count}</span>
+                {activeBrand === b.name && <span className="picker-check" aria-hidden="true">✓</span>}
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      {shown.length === 0 && (
+        <p className="muted picker-empty">
+          「{query}」に合うメーカーはありません{leaf ? `（${leafLabel(leaf)}の中）` : ''}。
+        </p>
+      )}
+    </Sheet>
   )
 }
 

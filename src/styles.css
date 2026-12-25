@@ -154,25 +154,57 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
   box-shadow: 0 3px 9px rgba(18, 128, 122, 0.32), inset 0 1px 0 rgba(255,255,255,.35);
 }
 
-/* メーカーごとのタブ（横スクロール） */
-.brand-tabs {
-  display: flex; gap: 8px; margin: 6px -20px 2px; padding: 4px 20px 8px;
-  overflow-x: auto; -webkit-overflow-scrolling: touch;
-  scrollbar-width: none;
-}
-.brand-tabs::-webkit-scrollbar { display: none; }
-.brand-tab {
-  flex: 0 0 auto; display: inline-flex; align-items: center; gap: 7px;
-  padding: 9px 15px; border-radius: 999px; white-space: nowrap;
+/* 在庫の絞り込み: メーカーはシートで選ぶボタン＋種類チップ。
+   メーカーが多くても横スクロールが長くならないようにする。 */
+.stock-filter { display: flex; gap: 8px; align-items: stretch; margin: 6px 0 8px; }
+.brand-pick-btn {
+  flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 8px;
+  padding: 11px 16px; border-radius: 999px; text-align: left;
   border: 1.5px solid var(--line); background: var(--surface);
-  color: #52706e; font-weight: 700; font-size: 15px;
+  color: var(--ink); font-weight: 700; font-size: 15.5px;
   transition: background .18s ease, color .18s ease, border-color .18s ease;
 }
-.brand-tab.on {
+.brand-pick-btn.on {
   background: linear-gradient(180deg, #15948c, var(--accent));
   border-color: var(--accent); color: #fff;
   box-shadow: 0 3px 9px rgba(18, 128, 122, 0.32), inset 0 1px 0 rgba(255,255,255,.35);
 }
+.brand-pick-label { color: #52706e; font-size: 13px; font-weight: 700; flex: 0 0 auto; }
+.brand-pick-btn.on .brand-pick-label { color: rgba(255,255,255,.85); }
+.brand-pick-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brand-pick-chevron { margin-left: auto; color: #8aa5a3; font-size: 15px; flex: 0 0 auto; }
+.brand-pick-btn.on .brand-pick-chevron { color: rgba(255,255,255,.85); }
+.filter-clear {
+  flex: 0 0 auto; padding: 11px 14px; border-radius: 999px;
+  border: 1.5px solid var(--line); background: var(--surface);
+  color: var(--accent); font-weight: 700; font-size: 14px; white-space: nowrap;
+}
+.leaf-tabs {
+  display: flex; gap: 6px; margin: 0 -20px 2px; padding: 2px 20px 6px;
+  overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none;
+}
+.leaf-tabs::-webkit-scrollbar { display: none; }
+.leaf-tab {
+  flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px;
+  padding: 8px 13px; border-radius: 999px; white-space: nowrap;
+  border: 1.5px solid var(--line); background: var(--surface);
+  color: #52706e; font-weight: 700; font-size: 14.5px;
+  transition: background .18s ease, color .18s ease, border-color .18s ease;
+}
+.leaf-tab.on {
+  background: linear-gradient(180deg, #15948c, var(--accent));
+  border-color: var(--accent); color: #fff;
+  box-shadow: 0 3px 9px rgba(18, 128, 122, 0.32), inset 0 1px 0 rgba(255,255,255,.35);
+}
+.leaf-dot {
+  width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto;
+  box-shadow: inset 0 0 0 1px rgba(0,0,0,.14);
+}
+.leaf-dot.blonde { background: #c94f38; }
+.leaf-dot.dark { background: #17100b; }
+.leaf-dot.cigar { background: #7c4f2a; }
+.leaf-dot.nonnicotine { background: #d9a679; }
+.leaf-tab.on .leaf-dot { box-shadow: 0 0 0 1.5px rgba(255,255,255,.75); }
 .brand-tab-dot {
   width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto;
   box-shadow: inset 0 0 0 1px rgba(0,0,0,.12);
@@ -181,8 +213,11 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
   font-size: 12.5px; font-weight: 700; line-height: 1;
   padding: 3px 7px; border-radius: 999px;
   background: var(--accent-soft); color: var(--accent);
+  font-variant-numeric: tabular-nums;
 }
-.brand-tab.on .brand-tab-count { background: rgba(255,255,255,.25); color: #fff; }
+.brand-pick-btn.on .brand-tab-count,
+.leaf-tab.on .brand-tab-count { background: rgba(255,255,255,.25); color: #fff; }
+.picker-check { color: var(--accent); font-weight: 800; font-size: 17px; line-height: 1; }
 
 .chip-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
 .chip {

@@ -9,6 +9,9 @@ export const LEAF_LABELS: Record<Leaf, string> = {
 
 export const leafLabel = (leaf: Leaf) => LEAF_LABELS[leaf] ?? 'ブロンド'
 
+// 種類の表示・並び替えの順番
+export const LEAF_ORDER: Leaf[] = ['blonde', 'dark', 'cigar', 'nonnicotine']
+
 export interface Container {
   id: string
   gramsEach: number // 内容量（未開封）/ 開封時は開けた箱の内容量
