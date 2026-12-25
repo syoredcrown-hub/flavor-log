@@ -875,6 +875,8 @@ function BulkRegisterSheet({ state, update, onClose }: {
   const [fileBusy, setFileBusy] = useState(false)
   const [fileMsg, setFileMsg] = useState('')
   const [fileError, setFileError] = useState('')
+  // 説明は最初は出さず、ボタンを押したときだけ開く
+  const [openHelp, setOpenHelp] = useState<'file' | 'ai' | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => { loadCatalog().then(({ entries }) => setCatalog(entries)) }, [])
@@ -1001,28 +1003,48 @@ function BulkRegisterSheet({ state, update, onClose }: {
 
   return (
     <Sheet title="まとめて登録" onClose={onClose}>
-      <p className="muted">
-        1行に「ブランド, フレーバー名」の形で貼り付けてください。
-        同じ行が複数あれば、その数だけ容器があるものとして登録します。
-        残量は0gで登録されるので、あとで直してください。
-        未開封の箱は「ブランド, フレーバー名, 未開封50g」と書くと、
-        登録済みのフレーバーにも箱を追加できます。
-        AI出力の「開封済み:」「未開封:」などの接頭辞や箇条書きが付いていても読み取ります。
-        カタログと照合して表記と葉の種類をそろえます（日本語入力でも可）。
-      </p>
-      <p className="muted">
-        Excel（.xlsx）やCSVファイルからも取り込めます。1列目にブランド、
-        2列目にフレーバー名、3列目に「未開封50g」など（数字だけなら未開封の内容量として扱います）。
-        見出し行は読み飛ばし、残量やメモの列は取り込みません。Excelは最初のシートだけ読みます。
-      </p>
+      <div className="bulk-legend" aria-label="入力の凡例">
+        <div>ブランド名, フレーバー名</div>
+        <div>ブランド名, フレーバー名, 未開封50g</div>
+      </div>
       <div className="chip-row">
-        <button className="chip" onClick={() => fileInputRef.current?.click()} disabled={fileBusy}>
-          {fileBusy ? '読み込み中…' : 'ファイルから取り込む（Excel/CSV）'}
+        <button
+          className={openHelp === 'file' ? 'chip on' : 'chip'}
+          aria-expanded={openHelp === 'file'}
+          onClick={() => setOpenHelp(openHelp === 'file' ? null : 'file')}
+        >
+          Excel/CSVから取り込む {openHelp === 'file' ? '▴' : '▾'}
         </button>
-        <button className="chip" onClick={copyPrompt}>
-          {copied ? 'コピーしました' : 'AIに写真を読ませるプロンプトをコピー'}
+        <button
+          className={openHelp === 'ai' ? 'chip on' : 'chip'}
+          aria-expanded={openHelp === 'ai'}
+          onClick={() => setOpenHelp(openHelp === 'ai' ? null : 'ai')}
+        >
+          AIに写真を読ませる {openHelp === 'ai' ? '▴' : '▾'}
         </button>
       </div>
+      {openHelp === 'file' && (
+        <div className="bulk-help">
+          <p className="muted">
+            1列目ブランド、2列目フレーバー名、3列目「未開封50g」（数字だけでも可）。
+            見出し・残量・メモの列は読み飛ばします。Excelは最初のシートだけ読みます。
+          </p>
+          <button className="chip" onClick={() => fileInputRef.current?.click()} disabled={fileBusy}>
+            {fileBusy ? '読み込み中…' : 'ファイルを選ぶ（Excel/CSV）'}
+          </button>
+        </div>
+      )}
+      {openHelp === 'ai' && (
+        <div className="bulk-help">
+          <p className="muted">
+            プロンプトをコピーして、棚や箱の写真と一緒にAIへ送ってください。
+            返ってきたリストを下に貼れば登録できます。
+          </p>
+          <button className="chip" onClick={copyPrompt}>
+            {copied ? 'コピーしました' : 'プロンプトをコピー'}
+          </button>
+        </div>
+      )}
       <input
         ref={fileInputRef}
         type="file"
