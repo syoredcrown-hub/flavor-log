@@ -485,6 +485,13 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
   animation: unopened-pop .35s ease;
 }
 .unopened-empty { margin: 4px 0 10px; }
+/* 風袋欄: フォーカス時の自動スクロールで保存バーに被らないようにする */
+.tare-input {
+  scroll-margin-bottom: calc(176px + env(safe-area-inset-bottom));
+  scroll-margin-top: 12px;
+}
+.tare-input:disabled { opacity: .45; }
+.tare-note { margin: 6px 2px 0; }
 .chip-count {
   margin-left: 8px; padding: 1px 8px; border-radius: 999px;
   background: rgba(255,255,255,.28); font-weight: 800;

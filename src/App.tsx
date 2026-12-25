@@ -1188,6 +1188,11 @@ function FlavorForm({ title, initial, onClose, onSave }: {
   const [leaf, setLeaf] = useState<Leaf>(initial?.leaf ?? 'blonde')
   const [remaining, setRemaining] = useState(
     initial ? String(openedRemaining(initial)) : '')
+  // 風袋（容器の重さ）。編集時は開封中容器の登録値を初期表示する。
+  const [tare, setTare] = useState(() => {
+    const t = initial?.containers.find((c) => c.opened && c.tareGrams != null)?.tareGrams
+    return t != null ? String(t) : ''
+  })
   // 候補は別シートではなく、入力欄のすぐ下に出す（キーボードに隠れにくい）。
   // フォーカスとは連動させない: キーボードを消しても候補は残り、そこから選べる。
   // 消えるのは、候補を選んだとき・入力を空にしたとき・「閉じる」を押したときだけ。
@@ -1291,12 +1296,21 @@ function FlavorForm({ title, initial, onClose, onSave }: {
   const unopenedTotalBoxes = unopened.reduce((a, u) => a + u.count, 0)
   const unopenedTotalGrams = unopened.reduce((a, u) => a + u.gramsEach * u.count, 0)
 
+  // 編集で開封中の残量を0にすると開封中容器が作られないため、風袋の保存先が無い
+  const tareDisabled = !!initial && !(Number(remaining) > 0)
+
   const save = () => {
     if (!brand.trim() || !name.trim()) return
     const rem = Math.max(0, Number(remaining) || 0)
+    const tareValue = Number(tare)
+    const tareGrams = !tareDisabled && tare.trim() !== '' && tareValue > 0
+      ? round1(tareValue) : undefined
     const containers: Flavor['containers'] = []
     if (rem > 0 || !initial) {
-      containers.push({ id: uid(), gramsEach: Math.max(rem, 50), remaining: rem, opened: true })
+      containers.push({
+        id: uid(), gramsEach: Math.max(rem, 50), remaining: rem, opened: true,
+        ...(tareGrams != null ? { tareGrams } : {}),
+      })
     }
     for (const u of unopened) {
       for (let i = 0; i < u.count; i++) {
@@ -1382,6 +1396,22 @@ function FlavorForm({ title, initial, onClose, onSave }: {
       <label className="field-label">開封中の残量（g）</label>
       <input className="text-input" type="number" inputMode="decimal" placeholder="例: 32.5"
         value={remaining} onChange={(e) => setRemaining(e.target.value)} />
+
+      <label className="field-label" htmlFor="flavor-tare">風袋（容器の重さ）g（任意）</label>
+      <input
+        id="flavor-tare"
+        className="text-input tare-input"
+        type="number" inputMode="decimal" placeholder="例: 25"
+        value={tare} disabled={tareDisabled}
+        onChange={(e) => setTare(e.target.value)}
+        onFocus={(e) => window.setTimeout(() =>
+          e.currentTarget.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 250)}
+      />
+      <p className="muted tare-note">
+        {tareDisabled
+          ? '開封中の残量がないため、風袋は保存されません。'
+          : '残量変更で、容器込みで量った値からこの重さを引けます。'}
+      </p>
 
       <div className="unopened-box" ref={unopenedBoxRef}>
         <div className="unopened-head">
