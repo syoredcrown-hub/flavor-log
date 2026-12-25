@@ -1,5 +1,5 @@
 import type { AppState } from './types'
-import { emptyState, openedRemaining, totalGrams, unopenedSummary } from './types'
+import { emptyState, leafLabel, openedRemaining, totalGrams, unopenedSummary } from './types'
 
 // バックアップ（書き出し／取り込み）。
 // CSV は Excel で文字化けしないよう BOM 付き UTF-8 で出す。
@@ -38,7 +38,7 @@ export function exportStockCsv(state: AppState) {
     const unopened = unopenedSummary(f).map((u) => `${u.gramsEach}g×${u.count}`).join('、')
     const tare = f.containers.find((c) => c.opened && c.tareGrams != null)?.tareGrams ?? ''
     rows.push([
-      f.brand, f.name, f.leaf === 'blonde' ? 'ブロンド' : 'ダーク',
+      f.brand, f.name, leafLabel(f.leaf),
       openedRemaining(f), unopened, totalGrams(f), tare,
     ])
   }

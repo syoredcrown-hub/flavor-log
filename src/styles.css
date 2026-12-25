@@ -10,6 +10,8 @@
   --warn: #b4570f;
   --blond: #c8503f;
   --dark: #17100b;
+  --cigar: #7c4f2a;
+  --nonnicotine: #d9a679;
 }
 
 * { box-sizing: border-box; }
@@ -146,6 +148,7 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
   border-radius: 999px; color: #52706e; font-weight: 700; white-space: nowrap;
   transition: background .18s ease, color .18s ease;
 }
+.leaf-seg button { padding: 9px 4px; font-size: 13px; }
 .seg button.on {
   background: linear-gradient(180deg, #15948c, var(--accent)); color: #fff;
   box-shadow: 0 3px 9px rgba(18, 128, 122, 0.32), inset 0 1px 0 rgba(255,255,255,.35);
@@ -280,6 +283,28 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
     repeating-linear-gradient(112deg, rgba(0,0,0,.4) 0 1.6px, transparent 1.6px 4.6px),
     repeating-linear-gradient(24deg, rgba(205,170,130,.10) 0 1.4px, transparent 1.4px 6px),
     linear-gradient(180deg, #3a2a1e, var(--dark) 58%, #0c0805);
+  background-size: 23px 19px, 29px 25px, 21px 18px, 31px 27px, auto, auto, auto;
+}
+.tupper-fill.cigar {
+  background:
+    radial-gradient(circle at 24% 32%, rgba(232,196,150,.5) 0 2px, transparent 3.5px),
+    radial-gradient(circle at 69% 58%, rgba(52,30,12,.6) 0 2px, transparent 3.5px),
+    radial-gradient(circle at 46% 80%, rgba(214,164,110,.45) 0 1.7px, transparent 3px),
+    radial-gradient(circle at 83% 24%, rgba(240,210,170,.4) 0 1.5px, transparent 3px),
+    repeating-linear-gradient(112deg, rgba(48,28,10,.32) 0 1.6px, transparent 1.6px 4.6px),
+    repeating-linear-gradient(24deg, rgba(235,200,155,.14) 0 1.4px, transparent 1.4px 6px),
+    linear-gradient(180deg, #9a6a3d, var(--cigar) 52%, #5d3a1e);
+  background-size: 23px 19px, 29px 25px, 21px 18px, 31px 27px, auto, auto, auto;
+}
+.tupper-fill.nonnicotine {
+  background:
+    radial-gradient(circle at 24% 32%, rgba(255,238,220,.65) 0 2px, transparent 3.5px),
+    radial-gradient(circle at 69% 58%, rgba(146,96,58,.5) 0 2px, transparent 3.5px),
+    radial-gradient(circle at 46% 80%, rgba(255,224,196,.55) 0 1.7px, transparent 3px),
+    radial-gradient(circle at 83% 24%, rgba(255,244,230,.55) 0 1.5px, transparent 3px),
+    repeating-linear-gradient(112deg, rgba(130,84,48,.26) 0 1.6px, transparent 1.6px 4.6px),
+    repeating-linear-gradient(24deg, rgba(255,236,214,.2) 0 1.4px, transparent 1.4px 6px),
+    linear-gradient(180deg, #e6bc92, var(--nonnicotine) 52%, #bd8659);
   background-size: 23px 19px, 29px 25px, 21px 18px, 31px 27px, auto, auto, auto;
 }
 .tupper-fill::before {
@@ -637,6 +662,8 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
 .help-swatch.lid { background: linear-gradient(180deg, #2d36b4, #1d2480); }
 .help-swatch.blonde { background: #c94f38; }
 .help-swatch.dark { background: #17100b; margin-left: 4px; }
+.help-swatch.cigar { background: #7c4f2a; margin-left: 4px; }
+.help-swatch.nonnicotine { background: #d9a679; margin-left: 4px; }
 .help-badge {
   display: inline-block; background: rgba(255,255,255,.92); color: var(--accent);
   border: 1px solid rgba(20,70,70,.18);

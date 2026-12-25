@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { AppState, Flavor, Leaf, Preset, PurchasePlan, Session } from './types'
 import {
-  emptyState, isLowStock, openedRemaining, round1, totalGrams, uid, unopenedBoxes,
+  emptyState, isLowStock, leafLabel, openedRemaining, round1, totalGrams, uid, unopenedBoxes,
   unopenedGrams, unopenedSummary,
 } from './types'
 import { brandAbbr, brandColor, loadCatalog, type CatalogEntry } from './catalog'
@@ -714,7 +714,7 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
         <Sheet title="棚の見方" onClose={() => setShowHelp(false)}>
           <ul className="help-list">
             <li><span className="help-swatch lid" />蓋の色はメーカーごとに決まっています。蓋の文字はメーカーの略称です。</li>
-            <li><span className="help-swatch blonde" />中身が赤いのはブロンドリーフ、<span className="help-swatch dark" />ほぼ黒いのはダークリーフです。中身の高さは残量の目安です。</li>
+            <li>中身の色は葉の種類です。<span className="help-swatch blonde" />ブロンド、<span className="help-swatch dark" />ダーク、<span className="help-swatch cigar" />シガー、<span className="help-swatch nonnicotine" />ノンニコチン。中身の高さは残量の目安です。</li>
             <li>タッパーの真ん中がブランドとフレーバー名、右下の数字が開封中の残量（g）です。</li>
             <li><span className="help-badge">未開封2</span>右上のバッジは、まだ開けていない箱の数です。</li>
             <li><span className="help-low">残り少</span>オレンジの枠と「残り少」は、開封中＋未開封の総量が基準以下（設定で変更可）という意味です。</li>
@@ -900,7 +900,7 @@ function FlavorNameRepairCard({ state, update }: { state: AppState; update: Upda
             <span className="repair-after">{r.afterBrand}, {r.afterName}</span>
             {catalog && (
               <span className="muted">
-                {r.matched ? `（${r.leaf === 'dark' ? 'ダーク' : 'ブロンド'}）` : '（カタログ一致なし）'}
+                {r.matched ? `（${leafLabel(r.leaf)}）` : '（カタログ一致なし）'}
               </span>
             )}
             {r.duplicate && <span className="badge">同名と統合</span>}
@@ -1141,7 +1141,7 @@ function BulkRegisterSheet({ state, update, onClose }: {
               </span>
               <span className="bulk-preview-name">
                 {i.brand}, {i.name}
-                {i.matched && `（${i.leaf === 'dark' ? 'ダーク' : 'ブロンド'}）`}
+                {i.matched && `（${leafLabel(i.leaf)}）`}
                 {i.source !== `${i.brand}, ${i.name}` && (
                   <span className="muted"> ← {i.source}</span>
                 )}
@@ -1388,9 +1388,11 @@ function FlavorForm({ title, initial, onClose, onSave }: {
       <p className="muted suggest-note">候補にない名前は、そのまま手入力で保存できます。</p>
 
       <label className="field-label">葉の種類</label>
-      <div className="seg">
-        <button className={leaf === 'blonde' ? 'on' : ''} onClick={() => setLeaf('blonde')}>ブロンド（赤）</button>
-        <button className={leaf === 'dark' ? 'on' : ''} onClick={() => setLeaf('dark')}>ダーク（黒）</button>
+      <div className="seg leaf-seg">
+        <button className={leaf === 'blonde' ? 'on' : ''} onClick={() => setLeaf('blonde')}>ブロンド</button>
+        <button className={leaf === 'dark' ? 'on' : ''} onClick={() => setLeaf('dark')}>ダーク</button>
+        <button className={leaf === 'cigar' ? 'on' : ''} onClick={() => setLeaf('cigar')}>シガー</button>
+        <button className={leaf === 'nonnicotine' ? 'on' : ''} onClick={() => setLeaf('nonnicotine')}>ノンニコチン</button>
       </div>
 
       <label className="field-label">開封中の残量（g）</label>
@@ -1543,7 +1545,7 @@ function FlavorDetail({ flavor, state, update, onBack }: {
       <h2 className="detail-name">{flavor.name}</h2>
       <p className="muted">
         <span className="dot" style={{ background: brandColor(flavor.brand) }} /> {flavor.brand}
-        {' '}・{flavor.leaf === 'blonde' ? 'ブロンド' : 'ダーク'}
+        {' '}・{leafLabel(flavor.leaf)}
       </p>
       <div className="detail-stats">
         <div><span className="big-grams">{remaining}<small>g</small></span><span className="muted"> 開封中</span></div>

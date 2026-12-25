@@ -125,6 +125,9 @@ export const CATALOG_SNAPSHOT: CatalogEntry[] = [
 // 「Golden Layalina」に変更済み。再生成時もこの表記にすること）。
 
 // 葉種が不明な銘柄は、ダークリーフ系ブランドで推定する（登録時に変更可）。
+// ノンニコチンのブランド（カタログ候補から選ぶと初期値がノンニコチンになる）
+const NON_NICOTINE_BRANDS = new Set(['DECLOUD', 'FRU+TAS'])
+
 const DARK_BRANDS = new Set([
   'DARKSIDE', 'MUST HAVE', 'MUSTHAVE', 'TANGIERS', 'ELEMENT',
   'BLACK BURN', 'BONCHE', 'DEUS', 'DOGMA', 'DOOBACCO', 'KRAKEN',
@@ -145,11 +148,14 @@ export function loadCatalog(): Promise<{ entries: CatalogEntry[]; live: boolean 
         const data = (await res.json()) as RawCatalog
         const entries: CatalogEntry[] = []
         for (const [brand, flavors] of data.brands) {
-          const fallbackLeaf: Leaf = DARK_BRANDS.has(brand.trim().toUpperCase()) ? 'dark' : 'blonde'
+          const fallbackLeaf: Leaf = NON_NICOTINE_BRANDS.has(brand.trim().toUpperCase())
+            ? 'nonnicotine'
+            : DARK_BRANDS.has(brand.trim().toUpperCase()) ? 'dark' : 'blonde'
           for (const [name, sizes, leafCode] of flavors) {
             entries.push({
               brand, name,
-              leaf: leafCode === 'd' ? 'dark' : leafCode === 'b' ? 'blonde' : fallbackLeaf,
+              leaf: fallbackLeaf === 'nonnicotine' ? 'nonnicotine'
+                : leafCode === 'd' ? 'dark' : leafCode === 'b' ? 'blonde' : fallbackLeaf,
               sizes: sizes.map(([grams, price]) => ({ grams, price })),
             })
           }

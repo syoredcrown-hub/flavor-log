@@ -1,4 +1,13 @@
-export type Leaf = 'blonde' | 'dark'
+export type Leaf = 'blonde' | 'dark' | 'cigar' | 'nonnicotine'
+
+export const LEAF_LABELS: Record<Leaf, string> = {
+  blonde: 'ブロンド',
+  dark: 'ダーク',
+  cigar: 'シガー',
+  nonnicotine: 'ノンニコチン',
+}
+
+export const leafLabel = (leaf: Leaf) => LEAF_LABELS[leaf] ?? 'ブロンド'
 
 export interface Container {
   id: string
