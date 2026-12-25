@@ -75,6 +75,8 @@ export interface Settings {
   statsOptIn?: boolean
   // 持っているハガル（ボウル）の名前一覧。旧データには無い場合があるので optional
   ownedHagals?: string[]
+  // 持っているヒートマネジメントの名前一覧。旧データには無い場合があるので optional
+  ownedHeats?: string[]
 }
 
 export interface AppState {
@@ -92,7 +94,7 @@ export const emptyState = (): AppState => ({
   plans: [],
   presets: [],
   history: [],
-  settings: { lowStockThreshold: 15, containerCapacity: 100, statsOptIn: false, ownedHagals: [] },
+  settings: { lowStockThreshold: 15, containerCapacity: 100, statsOptIn: false, ownedHagals: [], ownedHeats: [] },
 })
 
 export const uid = () =>

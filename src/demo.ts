@@ -67,6 +67,7 @@ export function demoState(): AppState {
     settings: {
       lowStockThreshold: 15, containerCapacity: 100,
       ownedHagals: ['Oblako Phunnel M', 'Solaris Bowl'],
+      ownedHeats: ['Kaloud Lotus I+', 'アルミ直置き'],
     },
   }
 }

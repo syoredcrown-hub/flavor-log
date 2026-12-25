@@ -6,6 +6,7 @@ import {
 } from './types'
 import { brandAbbr, brandColor, loadCatalog, type CatalogEntry } from './catalog'
 import { BOWL_MAKERS, bowlLabel } from './bowls'
+import { HEAT_CATEGORIES } from './heat'
 import { brandSearchRank, flavorSearchRank, matchesFlavorQuery, normalizeSearch } from './search'
 import {
   BULK_AI_PROMPT, matchCatalog, parseBulkText, repairFlavorNames, summarizeFlavorNameRepairs,
@@ -1838,13 +1839,21 @@ function sortedPresets(state: AppState, kind: 'heat' | 'hagal'): Preset[] {
   })
 }
 
-// 持っているハガル（設定タブで登録）。旧データでは未設定＝空扱い。
-const ownedHagals = (state: AppState): string[] => state.settings.ownedHagals ?? []
+// 持っているハガル／ヒートマネジメント（設定タブで登録）。旧データでは未設定＝空扱い。
+const ownedList = (state: AppState, kind: 'heat' | 'hagal'): string[] =>
+  (kind === 'hagal' ? state.settings.ownedHagals : state.settings.ownedHeats) ?? []
+
+const withOwnedList = (state: AppState, kind: 'heat' | 'hagal', list: string[]): AppState => ({
+  ...state,
+  settings: kind === 'hagal'
+    ? { ...state.settings, ownedHagals: list }
+    : { ...state.settings, ownedHeats: list },
+})
 
 // 所有リストをよく使う順（回数→最近使った順→登録順）に並べる
-function sortedOwnedHagals(state: AppState): string[] {
-  const usage = presetUsage(state, 'hagal')
-  return ownedHagals(state)
+function sortedOwned(state: AppState, kind: 'heat' | 'hagal'): string[] {
+  const usage = presetUsage(state, kind)
+  return ownedList(state, kind)
     .map((name, index) => ({ name, index }))
     .sort((a, b) => {
       const ua = usage.get(a.name) ?? { count: 0, last: 0 }
@@ -1864,14 +1873,16 @@ function PresetPicker({ label, kind, value, state, update, onChange }: {
   const [query, setQuery] = useState('')
   const [expanded, setExpanded] = useState(false)
   const [newName, setNewName] = useState('')
-  const [showBowlPicker, setShowBowlPicker] = useState(false)
+  const [showCatalogPicker, setShowCatalogPicker] = useState(false)
   const [showOther, setShowOther] = useState(false)
   const all = sortedPresets(state, kind)
   const filtered = all.filter((p) => kanaFold(p.name).includes(kanaFold(query)))
   const shown = expanded || query ? filtered : filtered.slice(0, 8)
 
-  // ハガルは設定タブの「持っているハガル」を主候補にする
-  const owned = kind === 'hagal' ? sortedOwnedHagals(state) : []
+  // 設定タブの所有リスト（持っているハガル／ヒートマネジメント）を主候補にする
+  const owned = sortedOwned(state, kind)
+  const ownedLabel = kind === 'hagal' ? '持っているハガル' : '持っているヒートマネジメント'
+  const shortLabel = kind === 'hagal' ? 'ハガル' : 'ヒートマネジメント'
   const hasOwned = owned.length > 0
   const filteredOwned = owned.filter((name) => kanaFold(name).includes(kanaFold(query)))
   const shownOwned = expanded || query ? filteredOwned : filteredOwned.slice(0, 8)
@@ -1904,15 +1915,12 @@ function PresetPicker({ label, kind, value, state, update, onChange }: {
   )
 
   // 所有リスト外の値（過去記録の再利用など）が入っているときの案内
-  const outsideNote = kind === 'hagal' && value && !owned.includes(value) && (
+  const outsideNote = value && !owned.includes(value) && (
     <p className="muted">「{value}」は所有リスト外です。
       <button className="mini-btn" onClick={() =>
         update(
-          (s) => ({
-            ...s,
-            settings: { ...s.settings, ownedHagals: [...ownedHagals(s), value] },
-          }),
-          '持っているハガルに追加しました',
+          (s) => withOwnedList(s, kind, [...ownedList(s, kind), value]),
+          `${ownedLabel}に追加しました`,
         )
       }>所有リストに追加</button>
     </p>
@@ -1926,12 +1934,12 @@ function PresetPicker({ label, kind, value, state, update, onChange }: {
     </p>
   )
 
-  if (kind === 'hagal' && hasOwned) {
+  if (hasOwned) {
     return (
       <div>
         <label className="field-label">{label}</label>
         {owned.length > 8 && (
-          <input className="text-input" placeholder="持っているハガルを検索" value={query}
+          <input className="text-input" placeholder={`${ownedLabel}を検索`} value={query}
             onChange={(e) => setQuery(e.target.value)} />
         )}
         <div className="chip-row">
@@ -1945,7 +1953,7 @@ function PresetPicker({ label, kind, value, state, update, onChange }: {
         </div>
         {outsideNote}
         <button className="mini-btn" onClick={() => setShowOther((v) => !v)}>
-          {showOther ? '所有外の選択を閉じる' : '所有外のハガル（タグ・手入力）'}
+          {showOther ? '所有外の選択を閉じる' : `所有外の${shortLabel}（タグ・手入力）`}
         </button>
         {showOther && (
           <>
@@ -1964,46 +1972,49 @@ function PresetPicker({ label, kind, value, state, update, onChange }: {
   return (
     <div>
       <label className="field-label">{label}</label>
-      {kind === 'hagal' && (
-        <>
-          <p className="muted">設定タブで「持っているハガル」を登録すると、ここで自分のハガルから選べます。</p>
-          <button className="ghost-btn bowl-pick-btn" onClick={() => setShowBowlPicker(true)}>
-            メーカー・モデルから選ぶ{value ? `（現在: ${value}）` : ''}
-          </button>
-        </>
-      )}
+      <>
+        <p className="muted">設定タブで「{ownedLabel}」を登録すると、ここで自分の{shortLabel}から選べます。</p>
+        <button className="ghost-btn bowl-pick-btn" onClick={() => setShowCatalogPicker(true)}>
+          {kind === 'hagal' ? 'メーカー・モデルから選ぶ' : 'カテゴリ・モデルから選ぶ'}{value ? `（現在: ${value}）` : ''}
+        </button>
+      </>
       <input className="text-input" placeholder={`${label}を検索`} value={query}
         onChange={(e) => setQuery(e.target.value)} />
       {tagChips}
       {unregisteredNote}
       {manualRow}
-      {showBowlPicker && (
-        <BowlPickerSheet
-          state={state} value={value}
-          onClose={() => setShowBowlPicker(false)}
-          onPick={(name) => { onChange(name); setShowBowlPicker(false) }}
+      {showCatalogPicker && (
+        <CatalogPickerSheet
+          kind={kind} state={state} value={value}
+          onClose={() => setShowCatalogPicker(false)}
+          onPick={(name) => { onChange(name); setShowCatalogPicker(false) }}
         />
       )}
     </div>
   )
 }
 
-// ハガルを「メーカー → モデル」の2段階で選ぶ候補ピッカー。
-// メーカー選択画面で検索すると、全メーカー横断でモデルを直接探せる。
-// よく使う・最近使ったメーカー／モデルを上位に出す。
-function BowlPickerSheet({ state, value, onClose, onPick, title = 'ハガルを選ぶ', registered = [] }: {
+// ハガル（メーカー → モデル）／ヒートマネジメント（カテゴリ → モデル）を
+// 2段階で選ぶ候補ピッカー。1段階目で検索すると横断でモデルを直接探せる。
+// よく使う・最近使ったグループ／モデルを上位に出す（ヒートはカテゴリ順を維持）。
+function CatalogPickerSheet({ kind, state, value, onClose, onPick, title, registered = [] }: {
+  kind: 'heat' | 'hagal'
   state: AppState; value: string
   onClose: () => void; onPick: (name: string) => void
   title?: string
   // すでに所有リストにある名前（「登録済み」表示にして選べなくする）
   registered?: string[]
 }) {
+  const groups = kind === 'hagal' ? BOWL_MAKERS : HEAT_CATEGORIES
+  const groupWord = kind === 'hagal' ? 'メーカー' : 'カテゴリ'
+  const labelOf = (group: string, model?: string | undefined): string =>
+    kind === 'hagal' ? bowlLabel(group, model) : (model ?? group)
   const [maker, setMaker] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const q = kanaFold(query.trim())
-  const usage = presetUsage(state, 'hagal')
+  const usage = presetUsage(state, kind)
 
-  // メーカー単位の使用実績（メーカー名だけ／メーカー+モデル名の両方を数える）
+  // グループ単位の使用実績（メーカー名だけ／メーカー+モデル名の両方を数える）
   const makerUsage = (name: string) => {
     let count = 0
     let last = 0
@@ -2017,7 +2028,7 @@ function BowlPickerSheet({ state, value, onClose, onPick, title = 'ハガルを�
   }
 
   const makers = useMemo(() =>
-    [...BOWL_MAKERS].sort((a, b) => {
+    kind === 'heat' ? [...groups] : [...groups].sort((a, b) => {
       const ua = makerUsage(a.name)
       const ub = makerUsage(b.name)
       return ub.count - ua.count || ub.last - ua.last || a.name.localeCompare(b.name)
@@ -2025,10 +2036,10 @@ function BowlPickerSheet({ state, value, onClose, onPick, title = 'ハガルを�
   // eslint-disable-next-line react-hooks/exhaustive-deps
   [state.sessions])
 
-  const selectedMaker = maker ? BOWL_MAKERS.find((m) => m.name === maker) : null
+  const selectedMaker = maker ? groups.find((m) => m.name === maker) : null
 
   const modelRow = (makerName: string, model: string | null, showMaker: boolean) => {
-    const label = bowlLabel(makerName, model ?? undefined)
+    const label = labelOf(makerName, model ?? undefined)
     const used = usage.get(label)?.count ?? 0
     const isRegistered = registered.includes(label)
     return (
@@ -2039,7 +2050,7 @@ function BowlPickerSheet({ state, value, onClose, onPick, title = 'ハガルを�
           onClick={() => onPick(label)}
         >
           <span className="picker-row-main">
-            <span className="picker-row-name">{model ?? `${makerName}（モデル指定なし）`}</span>
+            <span className="picker-row-name">{model ?? (kind === 'hagal' ? `${makerName}（モデル指定なし）` : makerName)}</span>
             {showMaker && <small className="muted"> {makerName}</small>}
           </span>
           <span className="picker-row-meta">
@@ -2055,17 +2066,17 @@ function BowlPickerSheet({ state, value, onClose, onPick, title = 'ハガルを�
   // 2段階目: 選択中メーカーのモデル（よく使う順）
   const listedModels = selectedMaker
     ? selectedMaker.models
-        .filter((model) => !q || kanaFold(model).includes(q) || kanaFold(bowlLabel(selectedMaker.name, model)).includes(q))
+        .filter((model) => !q || kanaFold(model).includes(q) || kanaFold(labelOf(selectedMaker.name, model)).includes(q))
         .sort((a, b) => {
-          const ua = usage.get(bowlLabel(selectedMaker.name, a)) ?? { count: 0, last: 0 }
-          const ub = usage.get(bowlLabel(selectedMaker.name, b)) ?? { count: 0, last: 0 }
+          const ua = usage.get(labelOf(selectedMaker.name, a)) ?? { count: 0, last: 0 }
+          const ub = usage.get(labelOf(selectedMaker.name, b)) ?? { count: 0, last: 0 }
           return ub.count - ua.count || ub.last - ua.last || a.localeCompare(b)
         })
     : null
 
   // 1段階目で検索中: 全メーカー横断のモデル候補（メーカー名だけのブランドも含む）
   const crossResults = !selectedMaker && q
-    ? BOWL_MAKERS.flatMap((m) => {
+    ? groups.flatMap((m) => {
         const rows: { maker: string; model: string | null }[] = []
         if (m.models.length === 0) {
           if (kanaFold(m.name).includes(q)) rows.push({ maker: m.name, model: null })
@@ -2076,28 +2087,28 @@ function BowlPickerSheet({ state, value, onClose, onPick, title = 'ハガルを�
         }
         return rows
       }).sort((a, b) => {
-        const ua = usage.get(bowlLabel(a.maker, a.model ?? undefined)) ?? { count: 0, last: 0 }
-        const ub = usage.get(bowlLabel(b.maker, b.model ?? undefined)) ?? { count: 0, last: 0 }
+        const ua = usage.get(labelOf(a.maker, a.model ?? undefined)) ?? { count: 0, last: 0 }
+        const ub = usage.get(labelOf(b.maker, b.model ?? undefined)) ?? { count: 0, last: 0 }
         return ub.count - ua.count || ub.last - ua.last
           || a.maker.localeCompare(b.maker) || (a.model ?? '').localeCompare(b.model ?? '')
       })
     : null
 
   return (
-    <Sheet title={title} onClose={onClose}>
+    <Sheet title={title ?? (kind === 'hagal' ? 'ハガルを選ぶ' : 'ヒートマネジメントを選ぶ')} onClose={onClose}>
       {selectedMaker ? (
         <div className="picker-head">
           <button className="ghost-btn picker-back" onClick={() => { setMaker(null); setQuery('') }}>
-            ‹ メーカーに戻る
+            ‹ {groupWord}に戻る
           </button>
           <span className="picker-brand">{selectedMaker.name}</span>
         </div>
       ) : (
-        <p className="muted picker-guide">まずメーカーを選んでください。検索すると全メーカーから直接探せます。</p>
+        <p className="muted picker-guide">まず{groupWord}を選んでください。検索すると全{groupWord}から直接探せます。</p>
       )}
       <input
         className="text-input" type="search" inputMode="search"
-        placeholder={selectedMaker ? `${selectedMaker.name} のモデルを検索` : 'メーカー名・モデル名で検索'}
+        placeholder={selectedMaker ? `${selectedMaker.name} のモデルを検索` : `${groupWord}名・モデル名で検索`}
         value={query} onChange={(e) => setQuery(e.target.value)}
       />
       {selectedMaker && listedModels ? (
@@ -2114,7 +2125,7 @@ function BowlPickerSheet({ state, value, onClose, onPick, title = 'ハガルを�
             {crossResults.map((r) => modelRow(r.maker, r.model, true))}
           </ul>
         ) : (
-          <p className="muted picker-empty">該当するメーカー・モデルがありません。</p>
+          <p className="muted picker-empty">該当する{groupWord}・モデルがありません。</p>
         )
       ) : (
         <ul className="picker-list">
@@ -2140,7 +2151,7 @@ function BowlPickerSheet({ state, value, onClose, onPick, title = 'ハガルを�
                           <span className="brand-tab-count">{m.models.length}</span>
                           <span className="picker-chevron" aria-hidden="true">›</span>
                         </>
-                      : <span className="muted">メーカー名のみ</span>}
+                      : <span className="muted">{groupWord}名のみ</span>}
                   </span>
                 </button>
               </li>
@@ -3053,8 +3064,8 @@ function SettingsTab({ state, update, userId, demoMode }: {
 
       <BulkTareSection state={state} update={update} />
 
-      <PresetManager title="ヒートマネジメントの登録" kind="heat" state={state} update={update} />
-      <OwnedHagalManager state={state} update={update} />
+      <OwnedManager kind="heat" state={state} update={update} />
+      <OwnedManager kind="hagal" state={state} update={update} />
 
       <h3>匿名集計</h3>
       <label className="toggle-row">
@@ -3150,28 +3161,31 @@ function AppVersionInfo() {
   )
 }
 
-// 設定タブの「持っているハガル」。メーカー→モデルの2段階ピッカーか
-// 手入力で所有ボウルを登録し、記録フォームではこの一覧から選ぶ。
+// 設定タブの「持っているハガル／ヒートマネジメント」。2段階ピッカーか
+// 手入力で所有器具を登録し、記録フォームではこの一覧から選ぶ。
 // 登録後も名前を編集できる（手入力の書き換え／ピッカーからの選び直し）。
-// 名前を変えても過去の記録に保存されたハガル名はそのまま残る。
-function OwnedHagalManager({ state, update }: { state: AppState; update: Update }) {
+// 名前を変えても過去の記録に保存された名前はそのまま残る。
+function OwnedManager({ kind, state, update }: {
+  kind: 'heat' | 'hagal'; state: AppState; update: Update
+}) {
+  const ownedLabel = kind === 'hagal' ? '持っているハガル' : '持っているヒートマネジメント'
+  const shortLabel = kind === 'hagal' ? 'ハガル' : 'ヒートマネジメント'
+  const pickLabel = kind === 'hagal' ? 'メーカー・モデル' : 'カテゴリ・モデル'
+  const example = kind === 'hagal' ? 'Oblako Phunnel M' : 'Kaloud Lotus I+'
   const [showPicker, setShowPicker] = useState(false)
   const [newName, setNewName] = useState('')
   const [editing, setEditing] = useState<string | null>(null)
   const [editText, setEditText] = useState('')
   const [showEditPicker, setShowEditPicker] = useState(false)
-  const owned = ownedHagals(state)
-  const usage = presetUsage(state, 'hagal')
+  const owned = ownedList(state, kind)
+  const usage = presetUsage(state, kind)
 
   const add = (raw: string) => {
     const name = raw.trim()
     if (!name || owned.includes(name)) return
     update(
-      (s) => ({
-        ...s,
-        settings: { ...s.settings, ownedHagals: [...ownedHagals(s), name] },
-      }),
-      '持っているハガルに追加しました',
+      (s) => withOwnedList(s, kind, [...ownedList(s, kind), name]),
+      `${ownedLabel}に追加しました`,
     )
   }
 
@@ -3180,17 +3194,11 @@ function OwnedHagalManager({ state, update }: { state: AppState; update: Update 
     setShowEditPicker(false)
     if (!name || name === oldName) { setEditing(null); return }
     if (owned.includes(name)) {
-      alert('同じ名前のハガルがすでに登録されています')
+      alert(`同じ名前の${shortLabel}がすでに登録されています`)
       return
     }
     update(
-      (s) => ({
-        ...s,
-        settings: {
-          ...s.settings,
-          ownedHagals: ownedHagals(s).map((x) => (x === oldName ? name : x)),
-        },
-      }),
+      (s) => withOwnedList(s, kind, ownedList(s, kind).map((x) => (x === oldName ? name : x))),
       '名前を変えました', true,
     )
     setEditing(null)
@@ -3198,13 +3206,13 @@ function OwnedHagalManager({ state, update }: { state: AppState; update: Update 
 
   return (
     <div>
-      <h3>持っているハガル</h3>
-      <p className="muted">自分のボウルを登録しておくと、記録のときにこの一覧から選べます。名前はあとから「編集」で変えられます（過去の記録の名前はそのまま残ります）。</p>
+      <h3>{ownedLabel}</h3>
+      <p className="muted">自分の{shortLabel}を登録しておくと、記録のときにこの一覧から選べます。名前はあとから「編集」で変えられます（過去の記録の名前はそのまま残ります）。</p>
       <button className="ghost-btn bowl-pick-btn" onClick={() => setShowPicker(true)}>
-        メーカー・モデルから追加
+        {pickLabel}から追加
       </button>
       <div className="row-gap">
-        <input className="text-input grow" placeholder="手入力で追加（例: Oblako Phunnel M）" value={newName}
+        <input className="text-input grow" placeholder={`手入力で追加（例: ${example}）`} value={newName}
           onChange={(e) => setNewName(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && newName.trim()) { add(newName); setNewName('') }
@@ -3230,13 +3238,7 @@ function OwnedHagalManager({ state, update }: { state: AppState; update: Update 
                 }}>{editing === name ? '閉じる' : '編集'}</button>
                 <button className="ghost-btn danger" onClick={() =>
                   update(
-                    (s) => ({
-                      ...s,
-                      settings: {
-                        ...s.settings,
-                        ownedHagals: ownedHagals(s).filter((x) => x !== name),
-                      },
-                    }),
+                    (s) => withOwnedList(s, kind, ownedList(s, kind).filter((x) => x !== name)),
                     '削除しました', true,
                   )
                 }>削除</button>
@@ -3246,7 +3248,7 @@ function OwnedHagalManager({ state, update }: { state: AppState; update: Update 
                   <div className="grow">
                     <div className="row-gap">
                       <input className="text-input grow" value={editText} autoFocus
-                        placeholder="新しい名前（例: Oblako Phunnel M）"
+                        placeholder={`新しい名前（例: ${example}）`}
                         onChange={(e) => setEditText(e.target.value)}
                         onKeyDown={(e) => { if (e.key === 'Enter') rename(name, editText) }} />
                       <button className="secondary-btn" disabled={!editText.trim()}
@@ -3254,7 +3256,7 @@ function OwnedHagalManager({ state, update }: { state: AppState; update: Update 
                       <button className="ghost-btn" onClick={() => setEditing(null)}>キャンセル</button>
                     </div>
                     <button className="mini-btn" onClick={() => setShowEditPicker(true)}>
-                      メーカー・モデルから選び直す
+                      {pickLabel}から選び直す
                     </button>
                   </div>
                 </li>
@@ -3264,18 +3266,18 @@ function OwnedHagalManager({ state, update }: { state: AppState; update: Update 
           })}
         </ul>
       ) : (
-        <p className="muted">まだ登録がありません。メーカー・モデルから選ぶか、手入力で追加してください。</p>
+        <p className="muted">まだ登録がありません。{pickLabel}から選ぶか、手入力で追加してください。</p>
       )}
       {showPicker && (
-        <BowlPickerSheet
-          state={state} value="" title="持っているハガルを追加" registered={owned}
+        <CatalogPickerSheet
+          kind={kind} state={state} value="" title={`${ownedLabel}を追加`} registered={owned}
           onClose={() => setShowPicker(false)}
           onPick={(name) => { add(name); setShowPicker(false) }}
         />
       )}
       {showEditPicker && editing && (
-        <BowlPickerSheet
-          state={state} value={editing} title="メーカー・モデルから選び直す"
+        <CatalogPickerSheet
+          kind={kind} state={state} value={editing} title={`${pickLabel}から選び直す`}
           registered={owned.filter((x) => x !== editing)}
           onClose={() => setShowEditPicker(false)}
           onPick={(name) => rename(editing, name)}
@@ -3285,51 +3287,3 @@ function OwnedHagalManager({ state, update }: { state: AppState; update: Update 
   )
 }
 
-function PresetManager({ title, kind, state, update }: {
-  title: string; kind: 'heat' | 'hagal'; state: AppState; update: Update
-}) {
-  const [newName, setNewName] = useState('')
-  const presets = sortedPresets(state, kind)
-  const usage = presetUsage(state, kind)
-
-  return (
-    <div>
-      <h3>{title}</h3>
-      <div className="row-gap">
-        <input className="text-input grow" placeholder="名前を入れて登録" value={newName}
-          onChange={(e) => setNewName(e.target.value)} />
-        <button className="secondary-btn" disabled={!newName.trim()} onClick={() => {
-          const name = newName.trim()
-          if (!presets.some((p) => p.name === name)) {
-            update((s) => ({ ...s, presets: [...s.presets, { id: uid(), kind, name }] }), '登録しました')
-          }
-          setNewName('')
-        }}>登録</button>
-      </div>
-      <ul className="preset-list">
-        {presets.map((p) => {
-          const u = usage.get(p.name)
-          return (
-            <li key={p.id}>
-              <span className="grow">
-                {p.name}
-                {u && <small className="muted"> {u.count}回 ・最終 {new Date(u.last).toLocaleDateString('ja-JP')}</small>}
-              </span>
-              <button className="ghost-btn" onClick={() => {
-                const name = prompt('新しい名前', p.name)
-                if (name?.trim()) {
-                  update((s) => ({
-                    ...s, presets: s.presets.map((x) => x.id === p.id ? { ...x, name: name.trim() } : x),
-                  }), '名前を変えました')
-                }
-              }}>編集</button>
-              <button className="ghost-btn danger" onClick={() =>
-                update((s) => ({ ...s, presets: s.presets.filter((x) => x.id !== p.id) }), '削除しました', true)
-              }>削除</button>
-            </li>
-          )
-        })}
-      </ul>
-    </div>
-  )
-}
