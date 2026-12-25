@@ -587,6 +587,8 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
   const [query, setQuery] = useState('')
   const [showRegister, setShowRegister] = useState(false)
   const [showBulk, setShowBulk] = useState(false)
+  const [remainingFor, setRemainingFor] = useState<string | null>(null)
+  const remainingFlavor = state.flavors.find((f) => f.id === remainingFor) ?? null
   // メーカーごとのタブ（名前順・件数付き）
   const brandTabs = useMemo(() => {
     const counts = new Map<string, number>()
@@ -691,9 +693,16 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
             <div key={ri}>
               <div className="shelf-row">
                 {row.map((f) => (
-                  <button key={f.id} className="shelf-item" onClick={() => onOpen(f.id)}>
-                    <Tupper flavor={f} capacity={state.settings.containerCapacity} low={isLowStock(f, state.settings.lowStockThreshold)} />
-                  </button>
+                  <div key={f.id} className="shelf-cell">
+                    <button className="shelf-item" onClick={() => onOpen(f.id)}>
+                      <Tupper flavor={f} capacity={state.settings.containerCapacity} low={isLowStock(f, state.settings.lowStockThreshold)} />
+                    </button>
+                    <button
+                      className="shelf-remaining-btn"
+                      onClick={() => setRemainingFor(f.id)}
+                      aria-label={`${f.name}の残量を変更`}
+                    >✎ 残量</button>
+                  </div>
                 ))}
               </div>
               <div className="shelf-plank" />
@@ -716,6 +725,11 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
                   {isLowStock(f, state.settings.lowStockThreshold) && <span className="low-chip">残り少</span>}
                 </span>
               </button>
+              <button
+                className="row-remaining-btn"
+                onClick={() => setRemainingFor(f.id)}
+                aria-label={`${f.name}の残量を変更`}
+              >✎ 残量</button>
               {sort === 'manual' && (
                 <span className="move-btns">
                   <button onClick={() => move(f.id, -1)} aria-label="上へ">↑</button>
@@ -749,6 +763,17 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
           state={state}
           update={update}
           onClose={() => setShowBulk(false)}
+        />
+      )}
+
+      {remainingFlavor && (
+        <RemainingSheet
+          flavor={remainingFlavor}
+          onClose={() => setRemainingFor(null)}
+          onSave={(newRemaining, reason, containerId) => {
+            applyRemainingChange(update, remainingFlavor, newRemaining, reason, containerId)
+            setRemainingFor(null)
+          }}
         />
       )}
     </section>
@@ -1354,6 +1379,34 @@ function FlavorForm({ title, initial, onClose, onSave }: {
   )
 }
 
+// 残量変更の反映（詳細画面・在庫画面の両方から使う）。
+// containerId がある場合はその開封中容器だけを書き換え、
+// ない場合（開封中容器が無い）は新しい開封中容器として増やす。
+function applyRemainingChange(
+  update: Update, flavor: Flavor, newRemaining: number, reason: string, containerId?: string,
+) {
+  const target = containerId
+    ? flavor.containers.find((c) => c.id === containerId)
+    : undefined
+  const current = target ? target.remaining : openedRemaining(flavor)
+  const delta = round1(newRemaining - current)
+  update((s) => ({
+    ...s,
+    flavors: s.flavors.map((f) => {
+      if (f.id !== flavor.id) return f
+      if (target) {
+        return {
+          ...f, updatedAt: Date.now(),
+          containers: f.containers.map((c) =>
+            c.id === target.id ? { ...c, remaining: newRemaining } : c),
+        }
+      }
+      return delta >= 0 ? restoreTo(f, delta) : deductFrom(f, -delta)
+    }),
+    history: [...s.history, { id: uid(), flavorId: flavor.id, at: Date.now(), delta, reason }],
+  }), `${flavor.name} の残量を ${newRemaining}g にしました`, true)
+}
+
 function FlavorDetail({ flavor, state, update, onBack }: {
   flavor: Flavor; state: AppState; update: Update; onBack: () => void
 }) {
@@ -1434,16 +1487,8 @@ function FlavorDetail({ flavor, state, update, onBack }: {
 
       {modal === 'remaining' && (
         <RemainingSheet flavor={flavor} onClose={() => setModal(null)}
-          onSave={(newRemaining, reason) => {
-            const delta = round1(newRemaining - remaining)
-            update((s) => ({
-              ...s,
-              flavors: s.flavors.map((f) => {
-                if (f.id !== flavor.id) return f
-                return delta >= 0 ? restoreTo(f, delta) : deductFrom(f, -delta)
-              }),
-              history: [...s.history, { id: uid(), flavorId: flavor.id, at: Date.now(), delta, reason }],
-            }), `残量を ${newRemaining}g にしました`, true)
+          onSave={(newRemaining, reason, containerId) => {
+            applyRemainingChange(update, flavor, newRemaining, reason, containerId)
             setModal(null)
           }} />
       )}
@@ -1492,13 +1537,24 @@ function FlavorDetail({ flavor, state, update, onBack }: {
 }
 
 function RemainingSheet({ flavor, onClose, onSave }: {
-  flavor: Flavor; onClose: () => void; onSave: (newRemaining: number, reason: string) => void
+  flavor: Flavor; onClose: () => void
+  onSave: (newRemaining: number, reason: string, containerId?: string) => void
 }) {
-  const current = openedRemaining(flavor)
+  const opened = flavor.containers.filter((c) => c.opened)
+  const [containerId, setContainerId] = useState<string | undefined>(opened[0]?.id)
+  const target = opened.find((c) => c.id === containerId) ?? opened[0]
+  const current = target ? target.remaining : 0
   const [mode, setMode] = useState<'direct' | 'delta'>('direct')
   const [direct, setDirect] = useState(String(current))
   const [delta, setDelta] = useState('0')
   const [reason, setReason] = useState('量り直した')
+
+  const selectContainer = (id: string) => {
+    setContainerId(id)
+    const c = opened.find((x) => x.id === id)
+    setDirect(String(c?.remaining ?? 0))
+    setDelta('0')
+  }
 
   const next = mode === 'direct'
     ? Math.max(0, Number(direct) || 0)
@@ -1506,7 +1562,21 @@ function RemainingSheet({ flavor, onClose, onSave }: {
   const diff = round1(next - current)
 
   return (
-    <Sheet title="残量を変更" onClose={onClose}>
+    <Sheet title={`${flavor.name} の残量`} onClose={onClose}>
+      {opened.length > 1 && (
+        <>
+          <label className="field-label">対象の容器</label>
+          <div className="chip-row">
+            {opened.map((c, i) => (
+              <button
+                key={c.id}
+                className={target?.id === c.id ? 'chip on' : 'chip'}
+                onClick={() => selectContainer(c.id)}
+              >容器{i + 1}（{c.remaining}g）</button>
+            ))}
+          </div>
+        </>
+      )}
       <div className="seg">
         <button className={mode === 'direct' ? 'on' : ''} onClick={() => setMode('direct')}>残量を直接入力</button>
         <button className={mode === 'delta' ? 'on' : ''} onClick={() => setMode('delta')}>増減で入力</button>
@@ -1516,13 +1586,15 @@ function RemainingSheet({ flavor, onClose, onSave }: {
         <>
           <label className="field-label">はかりの数字（g）</label>
           <input className="text-input big-input" type="number" inputMode="decimal" autoFocus
-            value={direct} onChange={(e) => setDirect(e.target.value)} />
+            value={direct} onChange={(e) => setDirect(e.target.value)}
+            onFocus={(e) => e.target.select()} />
         </>
       ) : (
         <>
           <label className="field-label">増減（g）</label>
           <input className="text-input big-input" type="number" inputMode="decimal" autoFocus
-            value={delta} onChange={(e) => setDelta(e.target.value)} />
+            value={delta} onChange={(e) => setDelta(e.target.value)}
+            onFocus={(e) => e.target.select()} />
         </>
       )}
 
@@ -1547,7 +1619,7 @@ function RemainingSheet({ flavor, onClose, onSave }: {
         <p className="warn">「使った」で減らした分を、あとでミックス記録でも引くと二重に減ります。記録する場合は理由を「量り直した」にしてください。</p>
       )}
 
-      <button className="primary-btn" onClick={() => onSave(next, reason)}>反映する</button>
+      <button className="primary-btn" onClick={() => onSave(next, reason, target?.id)}>反映する</button>
     </Sheet>
   )
 }

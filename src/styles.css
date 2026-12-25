@@ -215,8 +215,25 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
     inset 0 -2px 3px rgba(110, 76, 36, .35),
     0 8px 12px -5px rgba(110, 80, 40, 0.4);
 }
-.shelf-item { transition: transform .15s ease; }
+.shelf-item { transition: transform .15s ease; width: 100%; }
 .shelf-item:active { transform: scale(0.97); }
+.shelf-cell { position: relative; }
+.shelf-remaining-btn {
+  position: absolute; left: 6px; bottom: 6px; z-index: 5;
+  min-height: 32px; padding: 4px 10px;
+  background: rgba(255,255,255,.94); color: var(--accent);
+  border: 1.5px solid var(--accent); border-radius: 999px;
+  font-size: 12px; font-weight: 800; line-height: 1;
+  box-shadow: 0 2px 6px rgba(20,70,70,.22);
+}
+.shelf-remaining-btn:active { background: var(--accent-soft); }
+.row-remaining-btn {
+  flex-shrink: 0; min-height: 40px; padding: 6px 12px;
+  background: var(--accent-soft); color: var(--accent);
+  border: 1.5px solid var(--accent); border-radius: 999px;
+  font-size: 13px; font-weight: 800; line-height: 1;
+}
+.row-remaining-btn:active { background: #fff; }
 
 .tupper { position: relative; filter: drop-shadow(0 4px 5px rgba(60, 40, 20, 0.18)); }
 .tupper-lid {
