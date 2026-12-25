@@ -1004,8 +1004,16 @@ function BulkRegisterSheet({ state, update, onClose }: {
   return (
     <Sheet title="まとめて登録" onClose={onClose}>
       <div className="bulk-legend" aria-label="入力の凡例">
-        <div>ブランド名, フレーバー名</div>
-        <div>ブランド名, フレーバー名, 未開封50g</div>
+        <div className="bulk-legend-head">1行に1つ書いてください</div>
+        <div>
+          <code>Al Fakher, Mint</code>
+          <span className="bulk-legend-note">→ 開封中として登録</span>
+        </div>
+        <div>
+          <code>Al Fakher, Mint, 未開封50g</code>
+          <span className="bulk-legend-note">→ 未開封50gが1箱</span>
+        </div>
+        <div className="bulk-legend-note">同じ行を2回書くと2つ（2箱）になります</div>
       </div>
       <div className="chip-row">
         <button

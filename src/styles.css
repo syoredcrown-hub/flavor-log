@@ -591,12 +591,20 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
   font-variant-numeric: tabular-nums; color: var(--sub); font-size: 15px;
 }
 
-/* まとめて登録: 最初は凡例だけ、説明はボタンで開く */
+/* まとめて登録: 最初は実例つきの短い案内だけ、説明はボタンで開く */
 .bulk-legend {
   margin: 4px 0 2px; padding: 12px 14px;
   background: #f2f8f7; border: 1.5px solid #dcebe8; border-radius: 14px;
-  font-size: 15px; line-height: 1.7; color: var(--ink);
+  font-size: 15px; line-height: 1.8; color: var(--ink);
 }
+.bulk-legend-head { font-weight: 700; }
+.bulk-legend code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 14px; background: #ffffff; border: 1px solid #dcebe8;
+  border-radius: 6px; padding: 1px 6px; overflow-wrap: anywhere;
+}
+.bulk-legend-note { color: var(--sub); font-size: 14px; margin-left: 6px; }
+div.bulk-legend-note { margin-left: 0; }
 .bulk-help {
   margin: 0 0 10px; padding: 12px 14px;
   background: var(--surface); border: 1.5px solid var(--line); border-radius: 14px;
