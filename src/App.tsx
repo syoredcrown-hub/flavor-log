@@ -1441,7 +1441,7 @@ function FlavorForm({ title, initial, onClose, onSave }: {
       <div className="form-actions">
         {unopenedTotalBoxes > 0 && (
           <div key={`${unopenedTotalBoxes}-${unopenedTotalGrams}`} className="form-actions-note">
-            未開封ストック {unopened.map((u) => `${u.gramsEach}g×${u.count}`).join('、')} を一緒に保存します
+            未開封 {unopened.map((u) => `${u.gramsEach}g×${u.count}`).join('、')} も一緒に保存
           </div>
         )}
         <button className="primary-btn" onClick={save} disabled={!brand.trim() || !name.trim()}>保存</button>

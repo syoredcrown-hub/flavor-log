@@ -443,13 +443,17 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
 /* 保存ボタンはフォーム下部に固定し、キーボードやスクロールで隠れないようにする */
 .form-actions {
   position: sticky; bottom: 0; z-index: 5;
-  margin-top: 8px; padding: 10px 0 calc(14px + env(safe-area-inset-bottom));
-  background: linear-gradient(180deg, rgba(246, 249, 250, 0), var(--bg) 32%);
+  /* シートの左右いっぱいに広げ、不透明にして下の内容と文字が重なって見えないようにする */
+  margin: 12px -20px 0; padding: 10px 20px calc(14px + env(safe-area-inset-bottom));
+  background: var(--bg); border-top: 1px solid var(--line);
+  box-shadow: 0 -10px 20px rgba(20, 70, 70, 0.08);
 }
 .form-actions .primary-btn { margin: 0; }
 .form-actions-note {
+  width: fit-content; max-width: 100%; margin: 0 auto 8px;
   text-align: center; font-size: 14px; font-weight: 700; color: var(--accent);
-  padding: 4px 0 8px; animation: unopened-pop .35s ease;
+  background: var(--accent-soft); border-radius: 999px; padding: 6px 14px;
+  animation: unopened-pop .35s ease;
 }
 .unopened-list li, .unopened-row, .preset-list li {
   display: flex; justify-content: space-between; align-items: center;
@@ -461,7 +465,10 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
 .unopened-box {
   margin-top: 18px; padding: 14px 14px 6px;
   background: var(--surface); border: 1.5px solid var(--line); border-radius: 18px;
-  scroll-margin-bottom: 96px; /* 固定の保存ボタンに隠れない位置まで寄せる */
+  /* 文言バー＋保存ボタン（文言が2行になっても約150px＋セーフエリア）に
+     欄の末尾が被らない位置でスクロールを止める */
+  scroll-margin-bottom: calc(176px + env(safe-area-inset-bottom));
+  scroll-margin-top: 12px;
 }
 .unopened-head {
   display: flex; justify-content: space-between; align-items: center; gap: 10px;
