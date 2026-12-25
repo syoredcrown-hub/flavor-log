@@ -1329,13 +1329,13 @@ function FlavorForm({ title, initial, onClose, onSave }: {
   const [brand, setBrand] = useState(initial?.brand ?? '')
   const [name, setName] = useState(initial?.name ?? '')
   const [leaf, setLeaf] = useState<Leaf>(initial?.leaf ?? 'blonde')
-  const [remaining, setRemaining] = useState(
-    initial ? String(openedRemaining(initial)) : '')
   // 風袋（容器の重さ）。編集時は開封中容器の登録値を初期表示する。
-  const [tare, setTare] = useState(() => {
-    const t = initial?.containers.find((c) => c.opened && c.tareGrams != null)?.tareGrams
-    return t != null ? String(t) : ''
-  })
+  const initialTare = initial?.containers.find((c) => c.opened && c.tareGrams != null)?.tareGrams
+  // 風袋があるとき、残量欄は「量った値（容器込み）」として扱い、保存時に風袋を引く。
+  // 編集時は保存済み残量（風袋引き済み）に風袋を足した値を初期表示し、二重に引かない。
+  const [remaining, setRemaining] = useState(
+    initial ? String(round1(openedRemaining(initial) + (initialTare ?? 0))) : '')
+  const [tare, setTare] = useState(initialTare != null ? String(initialTare) : '')
   // 候補は別シートではなく、入力欄のすぐ下に出す（キーボードに隠れにくい）。
   // フォーカスとは連動させない: キーボードを消しても候補は残り、そこから選べる。
   // 消えるのは、候補を選んだとき・入力を空にしたとき・「閉じる」を押したときだけ。
@@ -1439,15 +1439,32 @@ function FlavorForm({ title, initial, onClose, onSave }: {
   const unopenedTotalBoxes = unopened.reduce((a, u) => a + u.count, 0)
   const unopenedTotalGrams = unopened.reduce((a, u) => a + u.gramsEach * u.count, 0)
 
+  // 風袋が入っている間は、残量欄の値を容器込みの量った値として扱う
+  const tareValue = Number(tare)
+  const hasTare = tare.trim() !== '' && Number.isFinite(tareValue) && tareValue > 0
+  const grossValue = Number(remaining)
+  const hasGross = remaining.trim() !== '' && Number.isFinite(grossValue)
+  // 風袋を引いた残量（保存される値）。マイナスなら入力ミスとして保存を止める
+  const netRemaining = hasTare ? round1((hasGross ? grossValue : 0) - round1(tareValue)) : null
+  const tareOver = netRemaining != null && hasGross && netRemaining < 0
   // 編集で開封中の残量を0にすると開封中容器が作られないため、風袋の保存先が無い
-  const tareDisabled = !!initial && !(Number(remaining) > 0)
+  const tareDisabled = !!initial && !(grossValue > 0)
+
+  const changeTare = (v: string) => {
+    // 風袋を消したら、残量欄を容器込みの値から風袋引き済みの残量に戻す
+    // （消しただけで残量が風袋分増えてしまわないように）
+    if (hasTare && v.trim() === '' && hasGross) {
+      setRemaining(String(Math.max(0, round1(grossValue - round1(tareValue)))))
+    }
+    setTare(v)
+  }
 
   const save = () => {
-    if (!brand.trim() || !name.trim()) return
-    const rem = Math.max(0, Number(remaining) || 0)
-    const tareValue = Number(tare)
-    const tareGrams = !tareDisabled && tare.trim() !== '' && tareValue > 0
-      ? round1(tareValue) : undefined
+    if (!brand.trim() || !name.trim() || tareOver) return
+    const rem = hasTare
+      ? Math.max(0, round1((Number(remaining) || 0) - round1(tareValue)))
+      : Math.max(0, Number(remaining) || 0)
+    const tareGrams = !tareDisabled && hasTare ? round1(tareValue) : undefined
     const containers: Flavor['containers'] = []
     if (rem > 0 || !initial) {
       containers.push({
@@ -1538,8 +1555,11 @@ function FlavorForm({ title, initial, onClose, onSave }: {
         <button className={leaf === 'nonnicotine' ? 'on' : ''} onClick={() => setLeaf('nonnicotine')}>ノンニコチン</button>
       </div>
 
-      <label className="field-label">開封中の残量（g）</label>
-      <input className="text-input" type="number" inputMode="decimal" placeholder="例: 32.5"
+      <label className="field-label">
+        {hasTare ? '量った値（容器込み・g）' : '開封中の残量（g）'}
+      </label>
+      <input className="text-input" type="number" inputMode="decimal"
+        placeholder={hasTare ? '例: 57.5（容器込みでOK）' : '例: 32.5'}
         value={remaining} onChange={(e) => setRemaining(e.target.value)} />
 
       <label className="field-label" htmlFor="flavor-tare">風袋（容器の重さ）g（任意）</label>
@@ -1548,15 +1568,28 @@ function FlavorForm({ title, initial, onClose, onSave }: {
         className="text-input tare-input"
         type="number" inputMode="decimal" placeholder="例: 25"
         value={tare} disabled={tareDisabled}
-        onChange={(e) => setTare(e.target.value)}
+        onChange={(e) => changeTare(e.target.value)}
         onFocus={(e) => window.setTimeout(() =>
           e.currentTarget.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 250)}
       />
-      <p className="muted tare-note">
-        {tareDisabled
-          ? '開封中の残量がないため、風袋は保存されません。'
-          : '残量変更で、容器込みで量った値からこの重さを引けます。'}
-      </p>
+      {hasTare && hasGross ? (
+        <p className={tareOver ? 'tare-preview over' : 'tare-preview'}
+          role={tareOver ? 'alert' : undefined}>
+          {tareOver
+            ? `量った値 ${round1(grossValue)}g − 風袋 ${round1(tareValue)}g ＝ ${netRemaining}g になってしまいます。値を確認してください。`
+            : `量った値 ${round1(grossValue)}g − 風袋 ${round1(tareValue)}g ＝ 残量 ${netRemaining}g で保存します`}
+          {!tareOver && initial && netRemaining === 0 &&
+            '（開封中容器がなくなるため、風袋は保存されません）'}
+        </p>
+      ) : (
+        <p className="muted tare-note">
+          {tareDisabled
+            ? '開封中の残量がないため、風袋は保存されません。'
+            : hasTare
+              ? '上の欄に、容器込みで量った値を入れてください。'
+              : '風袋を入れると、上の欄は容器込みで量った値でOKになります。'}
+        </p>
+      )}
 
       <div className="unopened-box" ref={unopenedBoxRef}>
         <div className="unopened-head">
@@ -1619,7 +1652,8 @@ function FlavorForm({ title, initial, onClose, onSave }: {
             未開封 {unopened.map((u) => `${u.gramsEach}g×${u.count}`).join('、')} も一緒に保存
           </div>
         )}
-        <button className="primary-btn" onClick={save} disabled={!brand.trim() || !name.trim()}>保存</button>
+        <button className="primary-btn" onClick={save}
+          disabled={!brand.trim() || !name.trim() || tareOver}>保存</button>
       </div>
     </Sheet>
   )

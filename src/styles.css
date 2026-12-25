@@ -552,6 +552,14 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
 }
 .tare-input:disabled { opacity: .45; }
 .tare-note { margin: 6px 2px 0; }
+/* 風袋引きの計算プレビュー（量った値 − 風袋 ＝ 残量） */
+.tare-preview {
+  width: fit-content; max-width: 100%; margin: 8px 0 0;
+  font-size: 14px; font-weight: 700; color: var(--accent);
+  background: var(--accent-soft); border-radius: 999px; padding: 6px 14px;
+  font-variant-numeric: tabular-nums;
+}
+.tare-preview.over { color: var(--warn); background: #fdeee2; border-radius: 14px; }
 .chip-count {
   margin-left: 8px; padding: 1px 8px; border-radius: 999px;
   background: rgba(255,255,255,.28); font-weight: 800;
