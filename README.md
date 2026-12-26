@@ -102,9 +102,11 @@ Shift_JISのCSVも読めます）。
 - Vercel Hobbyは個人・非商用向けです。収益化する場合はPro（月20ドル）へ。
 - フレーバー候補はshishadex（https://shishadex.com/database/）の
   認可済み銘柄（73ブランド・3,228フレーバー、葉種付き）に、
-  ノンニコチン・ノンタバコのDeCloud（54件）とFRU+TAS（66件）だけを
-  例外的に加えた75ブランド・3,480フレーバーを
-  `public/catalog.json` に同梱しています（2026-12-24取得。上記2ブランド以外の
+  ノンニコチン・ノンタバコのDeCloud（54件）とFRU+TAS（66件）、
+  Lirraの認可銘柄（132件）、認可台帳で確認できた直近認可分（159件。
+  BAZA・Sapphire Crownの新規2ブランド含む）を加えた
+  77ブランド・3,639フレーバーを
+  `public/catalog.json` に同梱しています（2026-12-27更新。DeCloud・FRU+TAS以外の
   日本未認可銘柄は含みません。2ブランドは内容量50gチップのみで価格表示なし）。内容量と認可価格は、認可たばこデータベース
   （https://flavor-authorization.y8a.jp/）の台帳とブランド+フレーバー名で
   突き合わせて補完しています（一致しない67銘柄は内容量チップなし。
@@ -113,7 +115,8 @@ Shift_JISのCSVも読めます）。
   （主要メーカーの代表銘柄）を使います。一覧にないものは手入力できます。
   更新する場合はshishadexの `database/flavor-dataset.json` を取り直して
   `ap` が `approved` の銘柄と、例外のDeCloud・FRU+TASを抽出し、
-  内容量・価格を台帳と突き合わせて `public/catalog.json` を差し替えてください。
+  Lirra・直近認可分など台帳から加えた銘柄が消えないよう突き合わせたうえで、
+  内容量・価格を台帳と照合して `public/catalog.json` を差し替えてください。
   なおブランド名は一般的な表記に寄せてあり、shishadexの
   「Layalina Ya Layl」は「Golden Layalina」に変更しています
   （旧表記でも検索・照合できるよう `src/search.ts` に別名登録済み）。

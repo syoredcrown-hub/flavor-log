@@ -20,6 +20,7 @@ const BRAND_COLORS: Record<string, string> = {
   'AFZAL': '#e67e22',
   'AL RAYAN': '#16a085',
   'AZURE': '#2980b9',
+  'BAZA': '#6d4c41',
   'DARKSIDE': '#34495e',
   'DEBAJ': '#8e44ad',
   'DOZAJ': '#d35400',
@@ -30,6 +31,7 @@ const BRAND_COLORS: Record<string, string> = {
   'MUSTHAVE': '#1a5276',
   'NAKHLA': '#935116',
   'REVOSHI': '#117a65',
+  'SAPPHIRE CROWN': '#154c9e',
   'SERBETLI': '#ca6f1e',
   'SOCIAL SMOKE': '#2e86c1',
   'STARBUZZ': '#7d3c98',
@@ -114,8 +116,9 @@ export const CATALOG_SNAPSHOT: CatalogEntry[] = [
 ]
 
 // shishadex（https://shishadex.com/database/）の認可済み銘柄に、
-// ノンニコチンのDeCloud・FRU+TASだけを例外的に加えて同梱した
-// public/catalog.json（2026-12-24取得、75ブランド・3,480フレーバー）。
+// ノンニコチンのDeCloud・FRU+TAS、Lirraの認可銘柄、認可台帳で確認できた
+// 直近認可分（BAZA・Sapphire Crown含む）を加えて同梱した
+// public/catalog.json（2026-12-27更新、77ブランド・3,639フレーバー）。
 // 登録フォームを開いたときだけ遅延読み込みし、読めなかった場合は
 // 上のスナップショットにフォールバックする。
 // 形式: { brands: [[ブランド, [[フレーバー名, [[内容量g, 認可価格円], ...], 葉種], ...]], ...] }
@@ -129,7 +132,7 @@ export const CATALOG_SNAPSHOT: CatalogEntry[] = [
 const NON_NICOTINE_BRANDS = new Set(['DECLOUD', 'FRU+TAS'])
 
 const DARK_BRANDS = new Set([
-  'DARKSIDE', 'MUST HAVE', 'MUSTHAVE', 'TANGIERS', 'ELEMENT',
+  'BAZA', 'DARKSIDE', 'MUST HAVE', 'MUSTHAVE', 'TANGIERS', 'ELEMENT',
   'BLACK BURN', 'BONCHE', 'DEUS', 'DOGMA', 'DOOBACCO', 'KRAKEN',
   'NASH', 'OVERDOZZ', 'SAPPHIRE CROWN', 'SHISHA KARTEL',
   'TOMBACCO BLACKLINE', 'STARBUZZ VINTAGE',
