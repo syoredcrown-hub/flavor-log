@@ -1085,7 +1085,11 @@ const VOICE_ERRORS: Record<string, string> = {
 let activeRecognition: SpeechRecognitionLike | null = null
 // onstart が来ない場合は早めに見切って待機に戻す
 const VOICE_START_TIMEOUT_MS = 3500
-const VOICE_SILENCE_TIMEOUT_MS = 15000
+// 途中結果が何もないまま無音が続いたら見切る
+const VOICE_SILENCE_TIMEOUT_MS = 8000
+// iOS Safari では最終結果（isFinal）が来ず途中結果のまま止まることがある。
+// 途中結果が来た後この時間新しい結果が来なければ、途中結果を確定する。
+const VOICE_INTERIM_FINALIZE_MS = 2800
 // 最終結果・エラー後に onend を待つ上限（来なければ強制破棄）
 const VOICE_END_WAIT_MS = 1600
 
@@ -1096,6 +1100,10 @@ interface VoiceSession {
   settling: boolean
   // 後始末が完了し、完全に捨ててよい状態
   finished: boolean
+  // 直近の途中結果（候補ごと）。最終結果が来ない場合の確定に使う
+  interimAlternatives: string[]
+  // 途中結果を最終結果として確定する。確定できたら true
+  finalizeInterim: () => boolean
 }
 
 // ビルド日時（バージョン）表示。音声シートと設定画面で共用し、
@@ -1154,9 +1162,13 @@ function useVoiceRecognition(onFinal: (alternatives: string[]) => void) {
     try { recognition.abort() } catch { /* 終了済みなら無視 */ }
   }
 
-  const stop = () => {
+  // 「止める」ボタン用。途中結果があれば捨てずに確定して確認画面へ進む。
+  // メーカー選択を開く・画面が隠れた等で中断する場合は finalizeInterim: false。
+  const stop = (options?: { finalizeInterim?: boolean }) => {
+    const session = sessionRef.current
+    if (options?.finalizeInterim !== false && session?.finalizeInterim()) return
     generationRef.current += 1
-    if (sessionRef.current) disposeSession(sessionRef.current)
+    if (session) disposeSession(session)
     setListening(false)
     setInterim('')
   }
@@ -1167,7 +1179,7 @@ function useVoiceRecognition(onFinal: (alternatives: string[]) => void) {
     mountedRef.current = true
     const onVisibility = () => {
       if (document.visibilityState === 'hidden' && sessionRef.current) {
-        stop()
+        stop({ finalizeInterim: false })
         setError('聞き取りが中断されました。もう一度マイクボタンを押してください。（エラー: interrupted）')
       }
     }
@@ -1211,6 +1223,8 @@ function useVoiceRecognition(onFinal: (alternatives: string[]) => void) {
 
     const session: VoiceSession = {
       recognition, started: false, settling: false, finished: false,
+      interimAlternatives: [],
+      finalizeInterim: () => false,
     }
     sessionRef.current = session
     activeRecognition = recognition
@@ -1268,6 +1282,29 @@ function useVoiceRecognition(onFinal: (alternatives: string[]) => void) {
       watchdogRef.current = setTimeout(() => fail(message, code), ms)
     }
 
+    // 途中結果を最終結果として確定し、確認画面へ進む。
+    // 最終結果が来ないまま止まる iOS Safari のケースと、
+    // 「止める」ボタン押下時の両方で使う。
+    session.finalizeInterim = () => {
+      if (!isCurrent()) return false
+      const alternatives = session.interimAlternatives.filter((t) => t.trim())
+      if (!alternatives.length) return false
+      settle(() => { /* 次の開始はボタン押下を待つ */ })
+      setListening(false)
+      setInterim('')
+      onFinalRef.current(alternatives)
+      return true
+    }
+    const armInterimFinalize = () => {
+      clearWatchdog()
+      watchdogRef.current = setTimeout(() => {
+        if (!session.finalizeInterim()) {
+          fail('聞き取れませんでした。もう一度マイクボタンを押して話してください。',
+            'silence-timeout')
+        }
+      }, VOICE_INTERIM_FINALIZE_MS)
+    }
+
     recognition.onstart = () => {
       if (!isCurrent()) return
       session.started = true
@@ -1277,7 +1314,8 @@ function useVoiceRecognition(onFinal: (alternatives: string[]) => void) {
     }
     recognition.onresult = (e) => {
       if (!isCurrent()) return
-      let interimText = ''
+      // 途中結果は候補ごとに保持する（最終結果が来ない場合の確定用）
+      const interimAlternatives: string[] = []
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const result = e.results[i]
         if (result.isFinal) {
@@ -1290,16 +1328,27 @@ function useVoiceRecognition(onFinal: (alternatives: string[]) => void) {
           onFinalRef.current(alternatives)
           return
         }
-        interimText += result[0].transcript
+        for (let j = 0; j < result.length; j++) {
+          interimAlternatives[j] = (interimAlternatives[j] ?? '') + result[j].transcript
+        }
       }
+      session.interimAlternatives = interimAlternatives
+      const interimText = interimAlternatives[0] ?? ''
       setInterim(interimText)
-      if (interimText) {
+      if (interimText.trim()) {
+        // 新しい結果が来なくなったら途中結果を確定する。
+        // 以前はここで15秒の無音タイマーをリセットしていたため、
+        // 最終結果が来ないと画面が止まって見えた。
+        armInterimFinalize()
+      } else {
         armWatchdog(VOICE_SILENCE_TIMEOUT_MS,
           '聞き取れませんでした。もう一度マイクボタンを押して話してください。', 'silence-timeout')
       }
     }
     recognition.onerror = (e) => {
       if (!isCurrent()) return
+      // 途中結果がある場合は捨てずに確定する
+      if (session.finalizeInterim()) return
       fail(
         VOICE_ERRORS[e.error] ?? '聞き取りに失敗しました。もう一度マイクボタンを押してください。',
         e.error || 'unknown',
@@ -1307,6 +1356,8 @@ function useVoiceRecognition(onFinal: (alternatives: string[]) => void) {
     }
     recognition.onend = () => {
       if (!isCurrent()) return
+      // 最終結果なしで終わっても、途中結果があれば確定する
+      if (session.finalizeInterim()) return
       // 結果もエラーもなく終わった場合は無言で戻さず理由と種別を出す
       fail(session.started
         ? '聞き取れませんでした。もう一度マイクボタンを押して話してください。'
@@ -1527,7 +1578,8 @@ function VoiceStockSheet({ state, update, onClose }: {
   // 開始前にメーカーを選んだ場合は自動で始めず、マイクボタンを待つ。
   const openBrandPicker = () => {
     resumeAfterBrandPickRef.current = phase === 'listening'
-    voice.stop()
+    // 選択後に聞き取り直すため、途中結果は確定しない
+    voice.stop({ finalizeInterim: false })
     setShowBrandPicker(true)
   }
 
