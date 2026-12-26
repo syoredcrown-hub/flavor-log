@@ -1437,8 +1437,12 @@ function VoiceStockSheet({ state, update, onClose }: {
             </p>
           ) : (
             <>
-              {candidates.length > 1 && !selected && (
-                <p className="muted">候補が複数あります。どれか選んでください。</p>
+              {!selected && (
+                <p className="muted">
+                  {candidates[0]?.partial || candidates.length === 1
+                    ? '近い候補があります。どれか選んでください。'
+                    : '候補が複数あります。どれか選んでください。'}
+                </p>
               )}
               <ul className="picker-list">
                 {candidates.map(({ flavor }) => (
@@ -1772,9 +1776,15 @@ function VoiceRecordSheet({ flavors, usageStats, mode, existingCount, onApply, o
                     もう一度話すか、聞き取った内容を直して解析し直してください。
                   </p>
                 )}
-                {!row.excluded && row.candidates.length > 1 && (
+                {!row.excluded && (row.candidates.length > 1 || (row.candidates.length === 1 && !selected)) && (
                   <>
-                    {!selected && <p className="muted voice-record-note">候補が複数あります。どれか選んでください。</p>}
+                    {!selected && (
+                      <p className="muted voice-record-note">
+                        {row.candidates[0]?.partial || row.candidates.length === 1
+                          ? '近い候補があります。どれか選んでください。'
+                          : '候補が複数あります。どれか選んでください。'}
+                      </p>
+                    )}
                     <div className="chip-row voice-record-candidates">
                       {row.candidates.map(({ flavor }) => (
                         <button

@@ -6,8 +6,8 @@
 import type { Flavor, Session } from './types'
 import { round1 } from './types'
 import {
-  flavorSearchRank, inventoryVoiceKeys, normalizeSearch, relatedBrandNames,
-  voiceBrandReadings,
+  flavorSearchRank, inventoryVoiceKeyParts, inventoryVoiceKeys, normalizeSearch,
+  relatedBrandNames, voiceBrandReadings,
 } from './search'
 
 // ---- 数値の解析 ----
@@ -189,6 +189,9 @@ export interface VoiceCandidate {
   confidence: number
   // あいまい一致（聞き取りゆれ）で拾った候補か
   fuzzy?: boolean
+  // ブランドかフレーバー名のどちらか一部だけが当たった候補か。
+  // 誤って自動選択しないよう、必ずユーザーに選ばせる。
+  partial?: boolean
   // 記録での使用回数。候補の並び順の優先に使う。
   usageCount: number
 }
@@ -326,17 +329,136 @@ function exactConfidence(rank: number): number {
   return 0.8
 }
 
+// ---- 部分一致の候補 ----
+// 「ファーヘル バニラ」が「Aヘルバニラ」と聞き取られるように、
+// ブランドかフレーバー名のどちらかだけが聞き取れることがある。
+// その場合は全体一致でなくても、当たった部分から候補を提示する。
+// 逆にブランドだけ当たってフレーバー名が崩れている場合も、
+// そのブランドのフレーバーを候補に出す。
+
+interface PartHit {
+  // 0〜1。当たった部分の強さ。
+  strength: number
+  exact: boolean
+}
+
+// 連続して共通する部分の長さ（例: Aヘル と ハヘル の共通部分は ヘル）
+function longestCommonSubstringLength(a: string, b: string): number {
+  let best = 0
+  let prev = new Array<number>(b.length + 1).fill(0)
+  for (let i = 1; i <= a.length; i++) {
+    const current = new Array<number>(b.length + 1).fill(0)
+    for (let j = 1; j <= b.length; j++) {
+      if (a[i - 1] !== b[j - 1]) continue
+      current[j] = prev[j - 1] + 1
+      best = Math.max(best, current[j])
+    }
+    prev = current
+  }
+  return best
+}
+
+// 聞き取りテキストの中に、キー（ブランド読み・フレーバー名の読み等）が
+// どれくらい含まれているかを見る。
+// キーそのものが含まれていれば強く、キーの大半が共通する・
+// 1〜2音だけ違う程度でも弱めの一致として拾う。
+function bestPartHit(query: string, keys: string[]): PartHit | null {
+  const q = normalizeSearch(query)
+  const qPhonetic = phoneticNormalize(query)
+  if (!q) return null
+  let best: PartHit | null = null
+
+  for (const key of keys) {
+    const k = normalizeSearch(key)
+    const kPhonetic = phoneticNormalize(key)
+    if (k.length < 2) continue
+    let strength = 0
+    let exact = false
+
+    if (q.includes(k) || qPhonetic.includes(kPhonetic)) {
+      exact = true
+      strength = 0.78 + 0.22 * Math.min(1, k.length / 6)
+    } else if (kPhonetic.length >= 3) {
+      // キーの大半がそのまま聞き取れている場合
+      // （例: バニレ の バニ、Aヘル の ヘル）
+      const common = longestCommonSubstringLength(qPhonetic, kPhonetic)
+      const commonRatio = common / kPhonetic.length
+      if (common >= 2 && commonRatio >= 0.5 && (kPhonetic.length <= 5 || common >= 3)) {
+        strength = Math.max(strength, 0.42 + 0.38 * commonRatio)
+      }
+      // キーと同じくらいの長さの区間が、1〜2音違いで聞き取れている場合
+      const minWindow = Math.max(2, kPhonetic.length - 1)
+      const maxWindow = Math.min(qPhonetic.length, kPhonetic.length + 1)
+      for (let size = minWindow; size <= maxWindow; size++) {
+        for (let start = 0; start + size <= qPhonetic.length; start++) {
+          const segment = qPhonetic.slice(start, start + size)
+          const distance = editDistance(segment, kPhonetic)
+          const similarity = 1 - distance / Math.max(size, kPhonetic.length)
+          if (similarity < 0.66) continue
+          if (distance > (kPhonetic.length <= 4 ? 1 : 2)) continue
+          strength = Math.max(strength, 0.38 + 0.42 * similarity)
+        }
+      }
+    }
+
+    if (strength >= 0.55 && (!best || strength > best.strength)) {
+      best = { strength, exact }
+    }
+  }
+  return best
+}
+
+interface PartialHit {
+  rank: number
+  confidence: number
+  matchedBrand: boolean
+  matchedName: boolean
+}
+
+// ブランド部分・フレーバー名部分の当たり具合から、部分一致候補の
+// 順位と確信度を作る。両方当たれば上位、フレーバー名だけ、
+// ブランドだけの順に弱くなる。確信度は自動選択のしきい値未満に抑える。
+function partialHit(
+  query: string, brand: string, name: string, usage: VoiceUsage | undefined,
+): PartialHit | null {
+  const { brandKeys, nameKeys } = inventoryVoiceKeyParts(brand, name)
+  const brandHit = bestPartHit(query, brandKeys)
+  const nameHit = bestPartHit(query, nameKeys)
+  if (!brandHit && !nameHit) return null
+
+  let score: number
+  if (brandHit && nameHit) {
+    score = nameHit.strength * 0.55 + brandHit.strength * 0.45 + 0.12
+  } else if (nameHit) {
+    score = nameHit.strength * 0.62
+  } else {
+    score = brandHit!.strength * 0.5
+  }
+
+  return {
+    rank: 9 - score * 2.2 - usageBonus(usage),
+    confidence: Math.min(0.79, 0.38 + score * 0.42),
+    matchedBrand: Boolean(brandHit),
+    matchedName: Boolean(nameHit),
+  }
+}
+
 // 検索語に合う登録済みフレーバーを、確からしい順に返す。
 // 音声入力は在庫にあるフレーバー専用で、終了済みは対象外。
 // 既存辞書の一致を最優先し、在庫名から生成した読み・略称、
-// 聞き取りゆれのあいまい一致の順に拾う。
+// 聞き取りゆれのあいまい一致、ブランドかフレーバー名だけが当たる
+// 部分一致の順に拾う。
 // 同程度の候補では記録でよく使うものを上位にする。
 export function matchVoiceStock(
   query: string, flavors: Flavor[], options: VoiceMatchOptions = {},
 ): VoiceCandidate[] {
   const q = normalizeSearch(query)
   if (!q) return []
-  const hits: (VoiceCandidate & { lastUsedAt: number })[] = []
+  const hits: (VoiceCandidate & {
+    lastUsedAt: number
+    partialBrandOnly?: boolean
+    partialName?: boolean
+  })[] = []
 
   for (const flavor of flavors) {
     if (flavor.finished) continue
@@ -358,30 +480,63 @@ export function matchVoiceStock(
     }
 
     const fuzzy = bestFuzzyHit(query, keys)
-    if (!fuzzy) continue
-    const confidence = fuzzy.phoneticExact ? 0.93 : fuzzy.similarity
-    const rank = (fuzzy.phoneticExact ? 4.5 : 5 + (1 - fuzzy.similarity) * 1.5) -
-      usageBonus(usage)
+    if (fuzzy) {
+      const confidence = fuzzy.phoneticExact ? 0.93 : fuzzy.similarity
+      const rank = (fuzzy.phoneticExact ? 4.5 : 5 + (1 - fuzzy.similarity) * 1.5) -
+        usageBonus(usage)
+      hits.push({
+        flavor,
+        rank,
+        confidence,
+        fuzzy: true,
+        usageCount: usage?.count ?? 0,
+        lastUsedAt: usage?.lastUsedAt ?? 0,
+      })
+      continue
+    }
+
+    // 全体では当たらなくても、ブランドかフレーバー名の一部が
+    // 聞き取れていれば候補に出す（例: Aヘルバニラ → バニラのあるもの）
+    const partial = partialHit(query, flavor.brand, flavor.name, usage)
+    if (!partial) continue
     hits.push({
       flavor,
-      rank,
-      confidence,
-      fuzzy: true,
+      rank: partial.rank,
+      confidence: partial.confidence,
+      partial: true,
+      partialBrandOnly: partial.matchedBrand && !partial.matchedName,
+      partialName: partial.matchedName,
       usageCount: usage?.count ?? 0,
       lastUsedAt: usage?.lastUsedAt ?? 0,
     })
   }
 
-  // はっきり当たる候補があるときは、弱いあいまい候補で一覧を埋めない
+  // はっきり当たる候補があるときは、弱いあいまい・部分一致候補で一覧を埋めない。
+  // フレーバー名が当たる候補があるときは、ブランドだけ当たった候補も外す
+  // （例: Aヘルバニラ ではバニラのあるものだけを出す）。
+  // ブランドだけ当たってフレーバー名が当たらない場合に限り、
+  // そのブランドのフレーバーを候補として残す。
   const hasStrong = hits.some((hit) => hit.rank <= 3.25)
-  const filtered = hasStrong ? hits.filter((hit) => hit.rank <= 4.5) : hits
+  const hasNameHit = hits.some((hit) => !hit.partial || hit.partialName)
+  const filtered = hasStrong
+    ? hits.filter((hit) => hit.rank <= 4.5)
+    : hasNameHit
+      ? hits.filter((hit) => !hit.partialBrandOnly)
+      : hits
   filtered.sort((a, b) =>
     a.rank - b.rank ||
     b.usageCount - a.usageCount ||
     b.lastUsedAt - a.lastUsedAt ||
     a.flavor.brand.localeCompare(b.flavor.brand) ||
     a.flavor.name.localeCompare(b.flavor.name))
-  return filtered.slice(0, 8).map(({ lastUsedAt: _lastUsedAt, ...candidate }) => candidate)
+  // ブランドだけ当たった場合はそのブランドのフレーバーが並ぶので、
+  // 候補は少し多めに出す
+  return filtered.slice(0, 12).map(({
+    lastUsedAt: _lastUsedAt,
+    partialBrandOnly: _partialBrandOnly,
+    partialName: _partialName,
+    ...candidate
+  }) => candidate)
 }
 
 // 聞き取り候補（複数返る場合）の良さを比べるためのスコア。
@@ -395,10 +550,12 @@ export function voiceCandidatesScore(candidates: VoiceCandidate[]): number {
 
 // 候補が1つに絞れているか（先頭だけ自動選択してよいか）。
 // あいまい一致は、確信度が高く2番目との差も十分なときだけ自動選択する。
+// 部分一致は候補が1つだけでも自動選択せず、必ずユーザーに選ばせる。
 // それ以外は候補選択に回し、誤判定を増やさない。
 export function isClearWinner(candidates: VoiceCandidate[]): boolean {
   if (candidates.length === 0) return false
   const top = candidates[0]
+  if (top.partial) return false
   if (candidates.length === 1) return top.confidence >= 0.82
   const second = candidates[1]
   if (top.rank >= 5) {

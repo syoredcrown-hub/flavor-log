@@ -642,14 +642,20 @@ function generatedNameReadingKeys(name: string): string[] {
   return [...keys].filter(Boolean)
 }
 
+export interface InventoryVoiceKeyParts {
+  brandKeys: string[]
+  nameKeys: string[]
+}
+
+const inventoryVoiceKeyPartsCache = new Map<string, InventoryVoiceKeyParts>()
 const inventoryVoiceKeysCache = new Map<string, string[]>()
 
-// 登録済み在庫1件分の音声照合辞書。
-// ブランド読み・フレーバー読み・略称と、その組み合わせを返す。
-// 音声入力は在庫にあるフレーバー専用なので、カタログ全体には使わない。
-export function inventoryVoiceKeys(brand: string, name: string): string[] {
+// 登録済み在庫1件分の音声照合辞書を、ブランド部分とフレーバー名部分に分けて返す。
+// 聞き取りの一部だけが当たる場合（ブランドが崩れてフレーバー名だけ聞き取れた等）に、
+// どちらが当たったかで候補の確からしさを変えるために使う。
+export function inventoryVoiceKeyParts(brand: string, name: string): InventoryVoiceKeyParts {
   const cacheKey = `${brand}\n${name}`
-  const cached = inventoryVoiceKeysCache.get(cacheKey)
+  const cached = inventoryVoiceKeyPartsCache.get(cacheKey)
   if (cached) return cached
 
   const brandKeys = [...new Set([
@@ -662,6 +668,20 @@ export function inventoryVoiceKeys(brand: string, name: string): string[] {
     ...abbreviationKeys(name),
   ])].filter((key) => key.length >= 2)
 
+  const result = { brandKeys, nameKeys }
+  inventoryVoiceKeyPartsCache.set(cacheKey, result)
+  return result
+}
+
+// 登録済み在庫1件分の音声照合辞書。
+// ブランド読み・フレーバー読み・略称と、その組み合わせを返す。
+// 音声入力は在庫にあるフレーバー専用なので、カタログ全体には使わない。
+export function inventoryVoiceKeys(brand: string, name: string): string[] {
+  const cacheKey = `${brand}\n${name}`
+  const cached = inventoryVoiceKeysCache.get(cacheKey)
+  if (cached) return cached
+
+  const { brandKeys, nameKeys } = inventoryVoiceKeyParts(brand, name)
   const keys = new Set<string>([...nameKeys, ...brandKeys])
   for (const brandKey of brandKeys) {
     for (const nameKey of nameKeys) {
