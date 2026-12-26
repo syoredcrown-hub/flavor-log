@@ -252,10 +252,27 @@ function Sheet({ title, onClose, children }: { title: string; onClose: () => voi
       window.removeEventListener('resize', update)
     }
   }, [])
+  const bodyRef = useRef<HTMLDivElement>(null)
   return (
     <div
       className="sheet-backdrop"
       onClick={onClose}
+      // PCの広い画面ではシート（最大640px）の左右に背景部分が残る。
+      // そこでホイールを回しても背景はロックされていて何も起きず
+      // 「スクロールできない」ように見えるため、シート本文へ転送する。
+      // 入れ子シートのホイールが外側のシートまで伝わらないよう止める。
+      onWheel={(e) => {
+        e.stopPropagation()
+        const body = bodyRef.current
+        if (body && !body.contains(e.target as Node)) {
+          // タッチパッド二本指スクロールもホイールイベントとして来る。
+          // 行単位・ページ単位で来る環境ではピクセルに換算する
+          const delta = e.deltaMode === 1 ? e.deltaY * 16
+            : e.deltaMode === 2 ? e.deltaY * body.clientHeight
+            : e.deltaY
+          body.scrollTop += delta
+        }
+      }}
       style={viewport ? { height: viewport.height, transform: `translateY(${viewport.offsetTop}px)` } : undefined}
     >
       <div className="sheet" onClick={(e) => e.stopPropagation()}>
@@ -263,7 +280,9 @@ function Sheet({ title, onClose, children }: { title: string; onClose: () => voi
           <h2>{title}</h2>
           <button className="icon-btn" onClick={onClose} aria-label="閉じる">✕</button>
         </div>
-        {children}
+        <div className="sheet-body" ref={bodyRef}>
+          {children}
+        </div>
       </div>
     </div>
   )
