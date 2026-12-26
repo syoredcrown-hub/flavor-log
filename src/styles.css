@@ -947,6 +947,7 @@ div.bulk-legend-note { margin-left: 0; }
 .voice-guide { line-height: 1.6; margin: 0 0 8px; }
 .voice-version { font-size: 11px; margin: 0 0 8px; }
 .voice-session-note { font-size: 12px; line-height: 1.6; margin: 0 0 8px; }
+.voice-recovery-note { font-size: 12px; line-height: 1.6; margin: 4px 0 8px; }
 .voice-brand-filter { margin: 2px 0 10px; }
 .voice-brand-note { line-height: 1.6; margin: 10px 2px 0; }
 .voice-center { text-align: center; padding: 14px 0 6px; }

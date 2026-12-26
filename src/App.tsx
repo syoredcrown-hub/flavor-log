@@ -1226,6 +1226,25 @@ function VoiceVersionNote() {
   return <p className="muted voice-version">バージョン: {buildVersionLabel()} ビルド</p>
 }
 
+// 開始失敗・無音タイムアウト等のエラー表示。
+// iOS Safari の既知の不具合で開き直し後の開始が失敗し続ける場合の
+// 回避策（画面ロック→解除、アプリ完全終了→開き直し）も併せて出す。
+// 許可系・非対応のエラーでは意味がないため出さない。
+function VoiceErrorNote({ error }: { error: string }) {
+  if (!error) return null
+  const showRecoveryHint = !/not-supported|not-allowed|service-not-allowed/.test(error)
+  return (
+    <>
+      <p className="warn">{error}</p>
+      {showRecoveryHint && (
+        <p className="muted voice-recovery-note">
+          何度も失敗する場合は、画面をロックして解除するか、アプリを完全に終了して開き直してください。
+        </p>
+      )}
+    </>
+  )
+}
+
 // 確認画面の間もマイクが開いている旨の表示
 function VoiceSessionNote() {
   return (
@@ -1839,10 +1858,11 @@ function VoiceStockSheet({ state, update, onClose }: {
         )}
         {' '}音声入力は在庫にあるフレーバーだけが対象です。
         数値は容器込みの重さではなく、残量そのものです。
+        シートを開いたまま連続入力がおすすめです。
       </p>
       <VoiceVersionNote />
       {voice.sessionActive && phase !== 'listening' && <VoiceSessionNote />}
-      {error && <p className="warn">{error}</p>}
+      <VoiceErrorNote error={error} />
 
       {phase === 'ready' && (
         <div className="voice-center">
@@ -2116,10 +2136,11 @@ function VoiceRecordSheet({ flavors, usageStats, mode, existingCount, onApply, o
           ? '「ファーヘル ミント 32.5グラム、アフザル アールグレイ 35グラム」のように、フレーバー名と吸った後の残りを続けて話してください。風袋登録済みなら容器込みの値でOKです。'
           : '「ファーヘル ミント 7.5グラム、アフザル アールグレイ 5グラム」のように、フレーバー名と使った量を続けて話してください。'}
         {' '}音声入力は在庫にあるフレーバーだけが対象です。
+        シートを開いたまま連続入力がおすすめです。
       </p>
       <VoiceVersionNote />
       {voice.sessionActive && phase !== 'listening' && <VoiceSessionNote />}
-      {error && <p className="warn">{error}</p>}
+      <VoiceErrorNote error={error} />
 
       {phase === 'ready' && (
         <div className="voice-center">
