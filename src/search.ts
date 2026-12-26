@@ -259,6 +259,305 @@ brandReadingsCache.set(key, hit)
 return hit
 }
 
+// ---- 英語名からのカタカナ読み自動生成 ----
+// 辞書に無い在庫固有の名前（Casablanca、Istanbul Nights 等）でも
+// 音声の聞き取りと照合できるよう、綴りから読みを推定する。
+// 完全な発音再現ではなく、音声側のあいまい一致と組み合わせて使う前提。
+
+const KANA_ROWS: Record<string, string[]> = {
+  k: ['カ', 'キ', 'ク', 'ケ', 'コ'],
+  g: ['ガ', 'ギ', 'グ', 'ゲ', 'ゴ'],
+  s: ['サ', 'シ', 'ス', 'セ', 'ソ'],
+  z: ['ザ', 'ジ', 'ズ', 'ゼ', 'ゾ'],
+  t: ['タ', 'チ', 'ツ', 'テ', 'ト'],
+  d: ['ダ', 'ヂ', 'ヅ', 'デ', 'ド'],
+  n: ['ナ', 'ニ', 'ヌ', 'ネ', 'ノ'],
+  h: ['ハ', 'ヒ', 'フ', 'ヘ', 'ホ'],
+  b: ['バ', 'ビ', 'ブ', 'ベ', 'ボ'],
+  p: ['パ', 'ピ', 'プ', 'ペ', 'ポ'],
+  m: ['マ', 'ミ', 'ム', 'メ', 'モ'],
+  r: ['ラ', 'リ', 'ル', 'レ', 'ロ'],
+  l: ['ラ', 'リ', 'ル', 'レ', 'ロ'],
+  f: ['ファ', 'フィ', 'フ', 'フェ', 'フォ'],
+  v: ['ヴァ', 'ヴィ', 'ヴ', 'ヴェ', 'ヴォ'],
+  j: ['ジャ', 'ジ', 'ジュ', 'ジェ', 'ジョ'],
+  y: ['ヤ', 'イ', 'ユ', 'イェ', 'ヨ'],
+  w: ['ワ', 'ウィ', 'ウ', 'ウェ', 'ウォ'],
+  ch: ['チャ', 'チ', 'チュ', 'チェ', 'チョ'],
+  sh: ['シャ', 'シ', 'シュ', 'シェ', 'ショ'],
+  th: ['サ', 'シ', 'ス', 'セ', 'ソ'],
+}
+const VOWEL_INDEX: Record<string, number> = { a: 0, i: 1, u: 2, e: 3, o: 4 }
+const VOWEL_KANA = ['ア', 'イ', 'ウ', 'エ', 'オ']
+const LONG_VOWEL_KANA: Record<string, string> = {
+  a: 'エイ', i: 'アイ', u: 'ユー', e: 'イー', o: 'オウ',
+}
+// 子音で終わる・子音が続くときの仮名
+const CODA_KANA: Record<string, string> = {
+  b: 'ブ', c: 'ク', d: 'ド', f: 'フ', g: 'グ', h: '', j: 'ジ',
+  k: 'ク', l: 'ル', m: 'ム', n: 'ン', p: 'プ', q: 'ク', r: 'ル',
+  s: 'ス', t: 'ト', v: 'ヴ', w: 'ウ', x: 'クス', y: 'イ', z: 'ズ',
+  ch: 'チ', sh: 'シュ', th: 'ス', ng: 'ング',
+}
+
+function kanaFor(consonant: string, vowel: string, longVowel = false): string {
+  const row = KANA_ROWS[consonant]
+  if (!row) return ''
+  if (longVowel) {
+    // shake→シェイ、lime→ライ、home→ホウ のような長母音
+    if (vowel === 'a') return row[3] + 'イ'
+    if (vowel === 'i') return row[0] + 'イ'
+    if (vowel === 'o') return row[4] + 'ウ'
+    if (vowel === 'e') return row[1] + 'ー'
+    return row[2] + 'ー'
+  }
+  return row[VOWEL_INDEX[vowel]]
+}
+
+function transliterateWord(rawWord: string): string {
+  let word = rawWord.toLowerCase().replace(/'/g, '')
+  if (!word) return ''
+  if (word === 'the') return 'ザ'
+  if (word === 'of') return 'オブ'
+  if (word === 'and') return 'アンド'
+
+  let suffix = ''
+  // 語尾の定型を先に処理する
+  const endings: [RegExp, string][] = [
+    [/tion$/, 'ション'], [/sion$/, 'ジョン'], [/cian$/, 'シャン'],
+    [/ture$/, 'チャー'], [/ous$/, 'アス'], [/eigh$/, 'エイ'],
+    [/ough$/, 'オー'], [/augh$/, 'オー'],
+  ]
+  for (const [pattern, kana] of endings) {
+    if (pattern.test(word)) {
+      word = word.replace(pattern, '')
+      suffix = kana
+      break
+    }
+  }
+
+  // apple / double のような子音＋le は「ル」で終わる
+  let leEnding = false
+  if (/[^aeiou]le$/.test(word) && word.length > 3) {
+    word = word.slice(0, -2)
+    leEnding = true
+  }
+
+  // 語尾の黙字 e（shake、name 等）。直前の母音は長めに読む
+  let silentE = false
+  if (!leEnding && /[^aeiou]e$/.test(word) && word.length > 3 &&
+      !/(ee|ye|oe)$/.test(word)) {
+    word = word.slice(0, -1)
+    silentE = true
+  }
+  // pepper / cedar のような語尾 er・or・ar は「アー」
+  let erEnding = false
+  if (!suffix && /(er|or|ar)$/.test(word) && word.length > 3) {
+    word = word.slice(0, -2)
+    erEnding = true
+  }
+
+  word = word
+    .replace(/^kn/, 'n')
+    .replace(/^gn/, 'n')
+    .replace(/^wr/, 'r')
+    .replace(/sch/g, 'sh')
+    .replace(/sc(?=[eiy])/g, 's')
+    .replace(/tch/g, 'ch')
+    .replace(/dge/g, 'j')
+    .replace(/ck/g, 'k')
+    .replace(/ph/g, 'f')
+    .replace(/qu/g, 'kw')
+    .replace(/x/g, 'ks')
+
+  let out = ''
+  let i = 0
+  const isVowel = (ch: string | undefined) => ch != null && ch in VOWEL_INDEX
+  while (i < word.length) {
+    const rest = word.slice(i)
+    const ch = word[i]
+
+    // 母音の組み合わせ
+    const vowelCombos: [string, string][] = [
+      ['eau', 'オー'], ['igh', 'アイ'], ['ai', 'アイ'], ['ay', 'アイ'],
+      ['ei', 'エイ'], ['ey', 'エイ'], ['oi', 'オイ'], ['oy', 'オイ'],
+      ['au', 'オー'], ['aw', 'オー'], ['ou', 'アウ'], ['ow', 'アウ'],
+      ['oo', 'ウー'], ['ee', 'イー'], ['ea', 'イー'], ['oa', 'オー'],
+      ['ue', 'ウー'], ['ui', 'ウー'], ['ia', 'イア'], ['io', 'イオ'],
+      ['iu', 'イウ'], ['ua', 'ウア'],
+    ]
+    const combo = vowelCombos.find(([spelling]) => rest.startsWith(spelling))
+    if (combo && isVowel(ch)) {
+      out += combo[1]
+      i += combo[0].length
+      continue
+    }
+    if (isVowel(ch)) {
+      const isLastVowel = silentE && !/[aeiou]/.test(word.slice(i + 1))
+      out += isLastVowel ? LONG_VOWEL_KANA[ch] : VOWEL_KANA[VOWEL_INDEX[ch]]
+      i += 1
+      continue
+    }
+
+    // 語尾の ts / ds / mb はまとめて読む（nights→ナイツ、bomb→ボム）
+    if ((rest.startsWith('ts') || rest.startsWith('ds')) && !isVowel(word[i + 2])) {
+      out += rest.startsWith('ts') ? 'ツ' : 'ズ'
+      i += 2
+      continue
+    }
+    if (rest.startsWith('mb') && i + 2 === word.length) {
+      out += 'ム'
+      i += 2
+      continue
+    }
+
+    // 子音の組み合わせ
+    let consonant = ch
+    let consumed = 1
+    if (rest.startsWith('ch') || rest.startsWith('sh') || rest.startsWith('th')) {
+      consonant = rest.slice(0, 2)
+      consumed = 2
+    } else if (rest.startsWith('wh')) {
+      consonant = 'w'
+      consumed = 2
+    } else if (rest.startsWith('ng') && !isVowel(word[i + 2])) {
+      out += CODA_KANA.ng
+      i += 2
+      continue
+    }
+    if (consonant === 'c') {
+      consonant = isVowel(word[i + 1]) && 'eiy'.includes(word[i + 1]) ? 's' : 'k'
+    }
+    if (consonant === 'g' && isVowel(word[i + 1]) && 'ei'.includes(word[i + 1]) &&
+        word.length > 4) {
+      consonant = 'j'
+    }
+
+    const next = word[i + consumed]
+    // night / light の igh は長母音として読む
+    if (word.slice(i + consumed, i + consumed + 3) === 'igh') {
+      out += kanaFor(consonant, 'i', true)
+      i += consumed + 3
+      continue
+    }
+    // 子音＋母音の組み合わせ（dreamy の rea、moon の moo 等）
+    const consonantVowelCombos: Record<string, [string, string]> = {
+      ai: ['a', 'イ'], ay: ['a', 'イ'], ei: ['e', 'イ'], ey: ['e', 'イ'],
+      oi: ['o', 'イ'], oy: ['o', 'イ'], au: ['o', 'ー'], aw: ['o', 'ー'],
+      ou: ['a', 'ウ'], ow: ['a', 'ウ'], oo: ['u', 'ー'], ee: ['i', 'ー'],
+      ea: ['i', 'ー'], oa: ['o', 'ー'], ue: ['u', 'ー'], ui: ['u', 'ー'],
+      ia: ['i', 'ア'], io: ['i', 'オ'], iu: ['i', 'ウ'], ua: ['u', 'ア'],
+    }
+    const nextTwo = word.slice(i + consumed, i + consumed + 2)
+    const consonantCombo = nextTwo === 'ie'
+      ? (i + consumed + 2 === word.length ? ['a', 'イ'] as [string, string] : ['i', 'ー'] as [string, string])
+      : consonantVowelCombos[nextTwo]
+    if (consonantCombo) {
+      out += kanaFor(consonant, consonantCombo[0]) + consonantCombo[1]
+      i += consumed + 2
+      continue
+    }
+    // 同じ子音の重なり（apple の pp 等）は促音にする。ll は「ル」寄り
+    if (consumed === 1 && next === ch && ch !== 'l' && ch !== 'n' && ch !== 'm') {
+      out += 'ッ'
+      i += 1
+      continue
+    }
+    if (ch === 'l' && next === 'l') {
+      if (isVowel(word[i + 2])) {
+        out += kanaFor('l', word[i + 2])
+        i += 3
+      } else {
+        out += 'ル'
+        i += 2
+      }
+      continue
+    }
+    if (isVowel(next)) {
+      const isLastVowel = silentE && !/[aeiou]/.test(word.slice(i + consumed + 1))
+      out += kanaFor(consonant, next, isLastVowel)
+      i += consumed + 1
+      continue
+    }
+    // y が母音の役割をするとき（dreamy、city 等）
+    if (next === 'y' && !isVowel(word[i + consumed + 1])) {
+      out += kanaFor(consonant, 'i') + 'ー'
+      i += consumed + 1
+      continue
+    }
+    // pepper / cedar の語尾は、最後の子音＋アーとして読む
+    if (erEnding && i + consumed === word.length) {
+      out += kanaFor(consonant, 'a') + 'ー'
+      erEnding = false
+      i += consumed
+      continue
+    }
+    // velvet / secret のような語尾は促音を入れる
+    if (!silentE && i + consumed === word.length && word.length >= 4 &&
+        (consonant === 't' || consonant === 'k' || consonant === 'p') &&
+        isVowel(word[i - 1])) {
+      out += 'ッ'
+    }
+    out += CODA_KANA[consonant] ?? ''
+    i += consumed
+  }
+
+  if (leEnding) out += 'ル'
+  if (erEnding) out += 'アー'
+  return out + suffix
+}
+
+// 英語のブランド名・フレーバー名からカタカナ読みを推定する。
+// 数字はそのまま残す（Love 66 → ラブ66）。
+export function generatedKatakanaReading(text: string): string {
+  return text
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+    .map((word) => (/^\d+$/.test(word) ? word : transliterateWord(word)))
+    .join('')
+}
+
+const LETTER_READINGS: Record<string, string> = {
+  a: 'エー', b: 'ビー', c: 'シー', d: 'ディー', e: 'イー', f: 'エフ',
+  g: 'ジー', h: 'エイチ', i: 'アイ', j: 'ジェー', k: 'ケー', l: 'エル',
+  m: 'エム', n: 'エヌ', o: 'オー', p: 'ピー', q: 'キュー', r: 'アール',
+  s: 'エス', t: 'ティー', u: 'ユー', v: 'ブイ', w: 'ダブリュー',
+  x: 'エックス', y: 'ワイ', z: 'ゼット',
+}
+
+// 略称キー。複数単語は頭文字（Al Fakher→AF／エーエフ）、
+// 1単語のブランドは先頭＋末尾（Dozaj→DJ／ディージェー）も作る。
+function abbreviationKeys(text: string, includeFirstLast = false): string[] {
+  const words = text.toLowerCase().split(/[^a-z]+/).filter(Boolean)
+  if (words.length === 0) return []
+  let initials = words.map((w) => w[0]).join('')
+  if (words.length === 1 && includeFirstLast && words[0].length >= 4) {
+    initials = words[0][0] + words[0][words[0].length - 1]
+  }
+  if (initials.length < 2) return []
+  return [
+    initials,
+    normalizeSearch([...initials].map((ch) => LETTER_READINGS[ch] ?? '').join('')),
+  ].filter(Boolean)
+}
+
+// 音声照合用のブランド読み。既存辞書＋自動生成＋略称。
+export function voiceBrandReadings(brand: string): string[] {
+  const generated = generatedKatakanaReading(brand)
+  const perWord = brand
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+    .map((word) => normalizeSearch(generatedKatakanaReading(word)))
+  return [...new Set([
+    ...brandReadings(brand),
+    normalizeSearch(generated),
+    ...perWord,
+    ...abbreviationKeys(brand, true),
+  ])].filter((key) => key.length >= 2)
+}
+
 // フレーバー名を単語ごとに日本語読みへ置き換えたキー群を作る。
 // 例: "Lemon Mint" → ["レモンミント", "レモン", "ミント"]
 function nameReadingKeys(name: string): string[] {
@@ -311,6 +610,69 @@ japanese.add(normalizeSearch(brand))
 hit = { english, japanese: [...japanese].filter(Boolean)}
 keysCache.set(cacheKey, hit)
 return hit
+}
+
+// 在庫固有のフレーバー名の読みキー。既存辞書の読みに、
+// 綴りからの自動生成読みを単語ごとに加える。
+function generatedNameReadingKeys(name: string): string[] {
+  const words = name.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
+  if (words.length === 0) return [normalizeSearch(name)].filter(Boolean)
+  const perWord = words.map((word) => {
+    if (/^\d+$/.test(word)) return [word]
+    return [...new Set([
+      ...(WORD_READINGS[word] ?? []).map(normalizeSearch),
+      normalizeSearch(generatedKatakanaReading(word)),
+    ])].filter(Boolean).slice(0, 4)
+  })
+  const keys = new Set<string>()
+  for (const list of perWord) for (const reading of list) keys.add(reading)
+  if (words.length > 1 && perWord.every((list) => list.length > 0)) {
+    let combos = ['']
+    for (const list of perWord) {
+      combos = combos.flatMap((combo) => list.map((reading) => combo + reading)).slice(0, 32)
+    }
+    for (const combo of combos) keys.add(combo)
+  }
+  const normName = normalizeSearch(name)
+  for (const [phrase, readings] of PHRASE_ALIASES) {
+    if (!normName.includes(phrase)) continue
+    for (const reading of readings) keys.add(normalizeSearch(reading))
+  }
+  keys.add(normName)
+  return [...keys].filter(Boolean)
+}
+
+const inventoryVoiceKeysCache = new Map<string, string[]>()
+
+// 登録済み在庫1件分の音声照合辞書。
+// ブランド読み・フレーバー読み・略称と、その組み合わせを返す。
+// 音声入力は在庫にあるフレーバー専用なので、カタログ全体には使わない。
+export function inventoryVoiceKeys(brand: string, name: string): string[] {
+  const cacheKey = `${brand}\n${name}`
+  const cached = inventoryVoiceKeysCache.get(cacheKey)
+  if (cached) return cached
+
+  const brandKeys = [...new Set([
+    normalizeSearch(brand),
+    ...relatedBrandNames(brand),
+    ...voiceBrandReadings(brand),
+  ])].filter((key) => key.length >= 2)
+  const nameKeys = [...new Set([
+    ...generatedNameReadingKeys(name),
+    ...abbreviationKeys(name),
+  ])].filter((key) => key.length >= 2)
+
+  const keys = new Set<string>([...nameKeys, ...brandKeys])
+  for (const brandKey of brandKeys) {
+    for (const nameKey of nameKeys) {
+      keys.add(brandKey + nameKey)
+      if (keys.size >= 192) break
+    }
+    if (keys.size >= 192) break
+  }
+  const result = [...keys]
+  inventoryVoiceKeysCache.set(cacheKey, result)
+  return result
 }
 
 // 複合クエリ（例: ミントレモン）を辞書の読みで分割できたら、各要素が

@@ -9,7 +9,8 @@ import { BOWL_MAKERS, bowlLabel } from './bowls'
 import { HEAT_CATEGORIES } from './heat'
 import { brandSearchRank, flavorSearchRank, matchesFlavorQuery, normalizeSearch } from './search'
 import {
-  isClearWinner, matchVoiceStock, parseVoiceRecordText, parseVoiceText, type VoiceCandidate,
+  buildVoiceUsageStats, isClearWinner, matchVoiceStockScoped, parseVoiceRecordText,
+  parseVoiceText, voiceCandidatesScore, type VoiceCandidate, type VoiceUsageStats,
 } from './voice'
 import {
   BULK_AI_PROMPT, matchCatalog, parseBulkText, repairFlavorNames, summarizeFlavorNameRepairs,
@@ -1087,6 +1088,10 @@ function VoiceStockSheet({ state, update, onClose }: {
   const [amountText, setAmountText] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [containerId, setContainerId] = useState<string | null>(null)
+  // メーカー固定モード。空文字はすべてのメーカー。
+  // シート内だけで保持し、連続入力中も維持する。
+  const [fixedBrand, setFixedBrand] = useState('')
+  const [showBrandPicker, setShowBrandPicker] = useState(false)
   const [applied, setApplied] = useState<{
     flavorId: string
     containers: Flavor['containers']
@@ -1095,15 +1100,50 @@ function VoiceStockSheet({ state, update, onClose }: {
   } | null>(null)
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null)
   const gotFinalRef = useRef(false)
-  // 聞き取り完了時の候補判定に使う最新の在庫
+  const resumeAfterBrandPickRef = useRef(false)
+  // 聞き取り完了時の候補判定に使う最新の在庫と固定メーカー
   const flavorsRef = useRef(state.flavors)
   flavorsRef.current = state.flavors
+  // 記録でよく使うフレーバーを候補の上位に優先する
+  const usageStats = useMemo(
+    () => buildVoiceUsageStats(state.sessions),
+    [state.sessions],
+  )
+  const usageStatsRef = useRef(usageStats)
+  usageStatsRef.current = usageStats
+
+  // 在庫にあるメーカー（終了済みは除く）。件数の多い順に並べる。
+  const brandOptions = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const f of state.flavors) {
+      if (f.finished) continue
+      counts.set(f.brand, (counts.get(f.brand) ?? 0) + 1)
+    }
+    return [...counts.entries()]
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+  }, [state.flavors])
+  const brandOptionTotal = brandOptions.reduce((sum, b) => sum + b.count, 0)
+  // 固定中のメーカーが在庫から無くなっていたら「すべてのメーカー」として扱う
+  const activeFixedBrand = brandOptions.some((b) => b.name === fixedBrand) ? fixedBrand : ''
+  const activeFixedBrandCount =
+    brandOptions.find((b) => b.name === activeFixedBrand)?.count ?? brandOptionTotal
+  const fixedBrandRef = useRef(activeFixedBrand)
+  fixedBrandRef.current = activeFixedBrand
 
   const parsed = useMemo(() => parseVoiceText(text), [text])
-  const candidates = useMemo(
-    () => (text.trim() ? matchVoiceStock(parsed.query, state.flavors) : []),
-    [text, parsed.query, state.flavors],
+  const voiceMatch = useMemo(
+    () => (text.trim()
+      ? matchVoiceStockScoped(
+          parsed.query, state.flavors, activeFixedBrand, { usageStats },
+        )
+      : {
+          candidates: [], spokenBrand: null,
+          scopeBrand: activeFixedBrand || null, fixedBrandIgnored: false,
+        }),
+    [text, parsed.query, state.flavors, activeFixedBrand, usageStats],
   )
+  const candidates = voiceMatch.candidates
   const selected = candidates.find((c) => c.flavor.id === selectedId)?.flavor ?? null
   const openedContainers = selected?.containers.filter((c) => c.opened) ?? []
   const targetContainer =
@@ -1116,23 +1156,31 @@ function VoiceStockSheet({ state, update, onClose }: {
   const amount = amountText.trim() === '' ? null : Number(amountText)
   const amountValid = amount != null && Number.isFinite(amount) && amount >= 0 && amount <= 1000
 
-  // 聞き取り結果（候補が複数返る場合は在庫に当たるものを優先）を解析して確認画面へ
+  // 聞き取り結果（候補が複数返る場合は在庫に当たるものを優先）を解析して確認画面へ。
+  // メーカー固定中は固定メーカー内の候補を優先し、別のメーカー名を
+  // 話した解釈は少しだけ後ろに置く。
   const handleTranscript = (alternatives: string[]) => {
     let best = alternatives[0] ?? ''
     let bestScore = -1
     for (const alt of alternatives) {
       const p = parseVoiceText(alt)
-      const hits = matchVoiceStock(p.query, flavorsRef.current)
-      const score = (hits.length > 0 ? 2 : 0) + (p.amount != null ? 1 : 0) +
-        (isClearWinner(hits) ? 1 : 0)
+      const match = matchVoiceStockScoped(
+        p.query, flavorsRef.current, fixedBrandRef.current,
+        { usageStats: usageStatsRef.current },
+      )
+      const hits = match.candidates
+      const score = voiceCandidatesScore(hits) + (p.amount != null ? 1 : 0) +
+        (fixedBrandRef.current && !match.fixedBrandIgnored ? 0.25 : 0)
       if (score > bestScore) { bestScore = score; best = alt }
     }
     applyText(best)
   }
 
-  const applyText = (value: string) => {
+  const applyText = (value: string, brand = fixedBrandRef.current) => {
     const p = parseVoiceText(value)
-    const hits = matchVoiceStock(p.query, flavorsRef.current)
+    const hits = matchVoiceStockScoped(
+      p.query, flavorsRef.current, brand, { usageStats: usageStatsRef.current },
+    ).candidates
     setText(value)
     setAmountText(p.amount != null ? String(p.amount) : '')
     setSelectedId(isClearWinner(hits) ? hits[0].flavor.id : null)
@@ -1260,10 +1308,77 @@ function VoiceStockSheet({ state, update, onClose }: {
     startListening()
   }
 
+  // メーカー選択を開く間は聞き取りを止める。
+  // 入力待ちだった場合は、選んだ直後にそのまま話せるよう聞き取りを再開する。
+  const openBrandPicker = () => {
+    resumeAfterBrandPickRef.current = phase === 'ready' || phase === 'listening'
+    recognitionRef.current?.abort()
+    if (phase === 'listening') setPhase('ready')
+    setShowBrandPicker(true)
+  }
+
+  const selectBrand = (name: string) => {
+    const changed = name !== activeFixedBrand
+    setFixedBrand(name)
+    fixedBrandRef.current = name
+    setShowBrandPicker(false)
+    if (!changed) {
+      if (resumeAfterBrandPickRef.current) startListening()
+    } else if (phase === 'confirm' && text.trim()) {
+      // 確認中の内容を新しい固定メーカーで解析し直す
+      applyText(text, name)
+    } else if (resumeAfterBrandPickRef.current) {
+      startListening()
+    }
+    resumeAfterBrandPickRef.current = false
+  }
+
   return (
     <Sheet title="音声で残量調整" onClose={onClose}>
+      <div className="stock-filter voice-brand-filter">
+        <button
+          className={`brand-pick-btn${activeFixedBrand ? ' on' : ''}`}
+          onClick={openBrandPicker}
+          aria-haspopup="dialog"
+        >
+          <span className="brand-pick-label">メーカー固定</span>
+          {activeFixedBrand && (
+            <span className="brand-tab-dot" style={{ background: brandColor(activeFixedBrand) }} />
+          )}
+          <span className="brand-pick-name">{activeFixedBrand || 'すべてのメーカー'}</span>
+          <span className="brand-tab-count">{activeFixedBrandCount}</span>
+          <span className="brand-pick-chevron" aria-hidden="true">▾</span>
+        </button>
+        {activeFixedBrand && (
+          <button className="filter-clear" onClick={() => selectBrand('')}>
+            ✕ 解除
+          </button>
+        )}
+      </div>
+      {showBrandPicker && (
+        <BrandPickerSheet
+          options={brandOptions}
+          total={brandOptionTotal}
+          activeBrand={activeFixedBrand}
+          leaf=""
+          onSelect={selectBrand}
+          onClose={() => {
+            resumeAfterBrandPickRef.current = false
+            setShowBrandPicker(false)
+          }}
+        />
+      )}
       <p className="muted voice-guide">
-        「アフザル アールグレイ 22g」のように、ブランド・フレーバー名・残量を話してください。
+        {activeFixedBrand ? (
+          <>
+            メーカーは <strong>{activeFixedBrand}</strong> に固定中です。
+            「ミント 18g」のように、フレーバー名と残量だけで入力できます。
+            別のメーカー名を話した場合は、そのメーカーを優先します。
+          </>
+        ) : (
+          <>「アフザル アールグレイ 22g」のように、ブランド・フレーバー名・残量を話してください。</>
+        )}
+        {' '}音声入力は在庫にあるフレーバーだけが対象です。
         数値は容器込みの重さではなく、残量そのものです。
       </p>
       {error && <p className="warn">{error}</p>}
@@ -1294,15 +1409,31 @@ function VoiceStockSheet({ state, update, onClose }: {
             <input
               className="text-input grow" value={text}
               onChange={(e) => setText(e.target.value)}
-              placeholder="例: アフザル アールグレイ 22g"
+              placeholder={activeFixedBrand ? '例: ミント 18g' : '例: アフザル アールグレイ 22g'}
             />
             <button className="secondary-btn" onClick={() => applyText(text)}>解析し直す</button>
           </div>
 
+          {voiceMatch.fixedBrandIgnored && voiceMatch.spokenBrand && (
+            <p className="warn voice-brand-note">
+              固定中の {activeFixedBrand} ではなく、話した {voiceMatch.spokenBrand} を優先しています。
+              メーカー固定は次の入力でも維持されます。
+            </p>
+          )}
+
           {candidates.length === 0 ? (
             <p className="warn">
-              在庫に合うフレーバーが見つかりませんでした。
-              登録済みのブランド名・フレーバー名で、もう一度話してみてください。
+              {activeFixedBrand && !voiceMatch.fixedBrandIgnored ? (
+                <>
+                  在庫に見つかりませんでした（固定中の {activeFixedBrand} の中）。
+                  フレーバー名を言い直すか、メーカー固定を変更して、もう一度話してください。
+                </>
+              ) : (
+                <>
+                  在庫に見つかりませんでした。
+                  在庫にあるブランド名・フレーバー名で、もう一度話してください。
+                </>
+              )}
             </p>
           ) : (
             <>
@@ -1420,8 +1551,9 @@ interface VoiceRecordRow {
   excluded: boolean
 }
 
-function VoiceRecordSheet({ flavors, mode, existingCount, onApply, onClose }: {
+function VoiceRecordSheet({ flavors, usageStats, mode, existingCount, onApply, onClose }: {
   flavors: Flavor[]
+  usageStats: VoiceUsageStats
   mode: RecordInputMode
   existingCount: number
   onApply: (rows: { flavorId: string; amount: number }[], replace: boolean) => void
@@ -1438,23 +1570,28 @@ function VoiceRecordSheet({ flavors, mode, existingCount, onApply, onClose }: {
   const gotFinalRef = useRef(false)
   const flavorsRef = useRef(flavors)
   flavorsRef.current = flavors
+  const usageStatsRef = useRef(usageStats)
+  usageStatsRef.current = usageStats
 
   // 聞き取り結果（候補が複数返る場合は在庫に当たるものを優先）を解析して確認画面へ
   const handleTranscript = (alternatives: string[]) => {
     let best = alternatives[0] ?? ''
     let bestScore = -1
     for (const alt of alternatives) {
-      const entries = parseVoiceRecordText(alt, flavorsRef.current)
+      const entries = parseVoiceRecordText(
+        alt, flavorsRef.current, { usageStats: usageStatsRef.current },
+      )
       const score = entries.reduce((s, e) =>
-        s + (e.candidates.length > 0 ? 2 : 0) + (e.amount != null ? 1 : 0) +
-        (isClearWinner(e.candidates) ? 1 : 0), 0)
+        s + voiceCandidatesScore(e.candidates) + (e.amount != null ? 1 : 0), 0)
       if (score > bestScore) { bestScore = score; best = alt }
     }
     applyText(best)
   }
 
   const applyText = (value: string) => {
-    const entries = parseVoiceRecordText(value, flavorsRef.current)
+    const entries = parseVoiceRecordText(
+      value, flavorsRef.current, { usageStats: usageStatsRef.current },
+    )
     setText(value)
     setRows(entries.map((e, i) => ({
       key: i,
@@ -1557,6 +1694,7 @@ function VoiceRecordSheet({ flavors, mode, existingCount, onApply, onClose }: {
         {remainingMode
           ? '「ファーヘル ミント 32.5グラム、アフザル アールグレイ 35グラム」のように、フレーバー名と吸った後の残りを続けて話してください。風袋登録済みなら容器込みの値でOKです。'
           : '「ファーヘル ミント 7.5グラム、アフザル アールグレイ 5グラム」のように、フレーバー名と使った量を続けて話してください。'}
+        {' '}音声入力は在庫にあるフレーバーだけが対象です。
       </p>
       {error && <p className="warn">{error}</p>}
 
@@ -1594,7 +1732,9 @@ function VoiceRecordSheet({ flavors, mode, existingCount, onApply, onClose }: {
           </div>
 
           {rows.length === 0 && (
-            <p className="warn">フレーバーが読み取れませんでした。もう一度話してみてください。</p>
+            <p className="warn">
+              在庫に見つかりませんでした。在庫にあるフレーバー名で、もう一度話してください。
+            </p>
           )}
 
           {rows.map((row) => {
@@ -1614,17 +1754,22 @@ function VoiceRecordSheet({ flavors, mode, existingCount, onApply, onClose }: {
                       ? <><strong>{selected.name}</strong> <small className="muted">{selected.brand}</small></>
                       : <strong>「{row.query || '（聞き取れず）'}」</strong>}
                   </span>
-                  <button
-                    className="ghost-btn voice-record-exclude"
-                    onClick={() => patchRow(row.key, { excluded: !row.excluded })}
-                  >
-                    {row.excluded ? '戻す' : '外す'}
-                  </button>
+                  {row.candidates.length === 0 ? (
+                    <span className="muted voice-record-exclude">対象外</span>
+                  ) : (
+                    <button
+                      className="ghost-btn voice-record-exclude"
+                      onClick={() => patchRow(row.key, { excluded: !row.excluded })}
+                    >
+                      {row.excluded ? '戻す' : '外す'}
+                    </button>
+                  )}
                 </div>
 
-                {!row.excluded && row.candidates.length === 0 && (
+                {row.candidates.length === 0 && (
                   <p className="warn voice-record-note">
-                    在庫に合うフレーバーが見つかりませんでした。この行は反映されません。
+                    在庫に見つかりませんでした。この行は記録に含めません。
+                    もう一度話すか、聞き取った内容を直して解析し直してください。
                   </p>
                 )}
                 {!row.excluded && row.candidates.length > 1 && (
@@ -1644,7 +1789,7 @@ function VoiceRecordSheet({ flavors, mode, existingCount, onApply, onClose }: {
                   </>
                 )}
 
-                {!row.excluded && (
+                {!row.excluded && row.candidates.length > 0 && (
                   <div className="voice-record-amount">
                     <label className="field-label voice-record-amount-label">
                       {remainingMode
@@ -3743,6 +3888,10 @@ function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
     } catch { return 'used' }
   })
   const remainingMode = inputMode === 'remaining'
+  const voiceUsageStats = useMemo(
+    () => buildVoiceUsageStats(state.sessions),
+    [state.sessions],
+  )
 
   // 「残りから計算」の各行の計算。風袋登録済みは容器込みの量った値から
   // 風袋を引いて残り残量を出し、現在の残量との差を使った量にする。
@@ -3982,6 +4131,7 @@ function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
       {showVoice && (
         <VoiceRecordSheet
           flavors={state.flavors.filter((f) => !f.finished)}
+          usageStats={voiceUsageStats}
           mode={inputMode}
           existingCount={items.length}
           onClose={() => setShowVoice(false)}
