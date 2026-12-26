@@ -2472,7 +2472,33 @@ function CatalogPickerSheet({ kind, state, value, onClose, onPick, title, regist
   )
 }
 
-interface DraftItem { flavorId: string; grams: number }
+interface DraftItem {
+  flavorId: string
+  grams: number
+  // 「残りから計算」モード用: 対象の開封中容器と、吸った後に量った値の入力文字列
+  containerId?: string
+  remainingText?: string
+}
+
+type RecordInputMode = 'used' | 'remaining'
+
+// 「残りから計算」モードの保存時に、対象容器の残量を実測値へ合わせるための指示
+interface RemainingAdjustment {
+  flavorId: string
+  containerId: string
+  remainingAfter: number
+}
+
+const RECORD_MODE_KEY = 'flavor-log-record-input-mode'
+
+// 複数容器あるときの既定の対象は、残量の多い開封中容器
+function defaultOpenedContainer(f: Flavor | undefined) {
+  if (!f) return undefined
+  return f.containers
+    .filter((c) => c.opened)
+    .reduce<typeof f.containers[number] | undefined>(
+      (best, c) => (!best || c.remaining > best.remaining ? c : best), undefined)
+}
 
 // 小数第1位まで表示し、整数なら小数点を省く（7.5 / 50）
 const fmtNum = (n: number) => String(round1(n))
@@ -2501,24 +2527,65 @@ function RecordTab({ state, update, sort, setSort, canSendStats }: {
 
   const recent = [...state.sessions].sort((a, b) => b.createdAt - a.createdAt).slice(0, 3)
 
-  const saveSession = (draft: Session, original: Session | null, deduct: boolean) => {
+  const saveSession = (
+    draft: Session, original: Session | null, deduct: boolean,
+    adjustments?: RemainingAdjustment[],
+  ) => {
     update((s) => {
       let flavors = s.flavors
-      // 編集時は旧差し引きを戻してから新差し引き
-      if (original?.deducted) {
-        for (const item of original.items) {
-          flavors = flavors.map((f) => f.id === item.flavorId ? restoreTo(f, item.grams) : f)
+      let history = s.history
+      if (adjustments && adjustments.length > 0) {
+        // 「残りから計算」: 減算ではなく、対象容器の残量を実測値に直接合わせる。
+        // 記録側には使った量（差分）が入っているので、編集・削除時は
+        // 従来通り使った量を戻す仕組みで整合する。
+        for (const adj of adjustments) {
+          flavors = flavors.map((f) => {
+            if (f.id !== adj.flavorId) return f
+            const target = f.containers.find((c) => c.id === adj.containerId && c.opened)
+            if (!target) return f
+            const delta = round1(adj.remainingAfter - target.remaining)
+            if (delta !== 0) {
+              history = [...history, {
+                id: uid(), flavorId: f.id, at: Date.now(), delta, reason: '記録・量り直した',
+              }]
+            }
+            return {
+              ...f, updatedAt: Date.now(),
+              containers: f.containers.map((c) =>
+                c.id === target.id ? { ...c, remaining: adj.remainingAfter } : c),
+            }
+          })
         }
-      }
-      if (deduct) {
-        for (const item of draft.items) {
-          flavors = flavors.map((f) => f.id === item.flavorId ? deductFrom(f, item.grams) : f)
+      } else {
+        // 編集時は旧差し引きを戻してから新差し引き。
+        // 在庫の正味の増減を履歴にも残す（新規の従来モードは今まで通り履歴なし）。
+        const net = new Map<string, number>()
+        if (original?.deducted) {
+          for (const item of original.items) {
+            flavors = flavors.map((f) => f.id === item.flavorId ? restoreTo(f, item.grams) : f)
+            net.set(item.flavorId, round1((net.get(item.flavorId) ?? 0) + item.grams))
+          }
+        }
+        if (deduct) {
+          for (const item of draft.items) {
+            flavors = flavors.map((f) => f.id === item.flavorId ? deductFrom(f, item.grams) : f)
+            net.set(item.flavorId, round1((net.get(item.flavorId) ?? 0) - item.grams))
+          }
+        }
+        if (original) {
+          for (const [flavorId, delta] of net) {
+            if (delta !== 0) {
+              history = [...history, {
+                id: uid(), flavorId, at: Date.now(), delta, reason: '記録編集で調整',
+              }]
+            }
+          }
         }
       }
       const sessions = original
         ? s.sessions.map((x) => x.id === original.id ? { ...draft, id: original.id, createdAt: original.createdAt } : x)
         : [...s.sessions, draft]
-      return { ...s, flavors, sessions }
+      return { ...s, flavors, sessions, history }
     }, original ? '記録を更新しました' : '記録しました', true)
     // 匿名集計に協力ONのときだけ、フレーバー名・ブランド・使用量・評価を送る。
     // デモモード・未ログイン時は送らない。失敗しても記録自体には影響させない。
@@ -2603,12 +2670,17 @@ function RecordTab({ state, update, sort, setSort, canSendStats }: {
                 if (!confirm('この記録を削除しますか？引いていた在庫は戻ります。')) return
                 update((st) => {
                   let flavors = st.flavors
+                  let history = st.history
                   if (s.deducted) {
                     for (const item of s.items) {
                       flavors = flavors.map((f) => f.id === item.flavorId ? restoreTo(f, item.grams) : f)
+                      history = [...history, {
+                        id: uid(), flavorId: item.flavorId, at: Date.now(),
+                        delta: item.grams, reason: '記録削除で戻した',
+                      }]
                     }
                   }
-                  return { ...st, flavors, sessions: st.sessions.filter((x) => x.id !== s.id) }
+                  return { ...st, flavors, history, sessions: st.sessions.filter((x) => x.id !== s.id) }
                 }, '記録を削除しました', true)
               }}>削除</button>
             </div>
@@ -2622,7 +2694,7 @@ function RecordTab({ state, update, sort, setSort, canSendStats }: {
           template={editing ?? creating}
           isEdit={Boolean(editing)}
           onClose={() => { setShowForm(false); setEditing(null); setCreating(null) }}
-          onSave={(draft, deduct) => saveSession(draft, editing, deduct)}
+          onSave={(draft, deduct, adjustments) => saveSession(draft, editing, deduct, adjustments)}
         />
       )}
     </section>
@@ -2764,7 +2836,8 @@ function FlavorPickerSheet({ flavors, addedIds, onClose, onPick }: {
 
 function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
   state: AppState; update: Update; template: Session | null; isEdit: boolean
-  onClose: () => void; onSave: (draft: Session, deduct: boolean) => void
+  onClose: () => void
+  onSave: (draft: Session, deduct: boolean, adjustments?: RemainingAdjustment[]) => void
 }) {
   const [items, setItems] = useState<DraftItem[]>(
     template?.items.map((i) => ({ flavorId: i.flavorId, grams: i.grams })) ?? [])
@@ -2776,17 +2849,58 @@ function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
   const [showPicker, setShowPicker] = useState(false)
   // ハガル/ヒートは「詳細」として折りたたむ。値が入っている編集・再記録では開いておく。
   const [showDetail, setShowDetail] = useState(Boolean(template?.heat || template?.hagal))
+  // 入力モード。編集・「もう一度作る」は従来の「使った量で入力」のまま。
+  // 新規記録では前回の選択を覚えておく（初期値は従来モード）。
+  const [inputMode, setInputMode] = useState<RecordInputMode>(() => {
+    if (template) return 'used'
+    try {
+      return localStorage.getItem(RECORD_MODE_KEY) === 'remaining' ? 'remaining' : 'used'
+    } catch { return 'used' }
+  })
+  const remainingMode = inputMode === 'remaining'
 
-  const total = round1(items.reduce((s, i) => s + i.grams, 0))
+  // 「残りから計算」の各行の計算。風袋登録済みは容器込みの量った値から
+  // 風袋を引いて残り残量を出し、現在の残量との差を使った量にする。
+  const rows = items.map((item) => {
+    const flavor = state.flavors.find((x) => x.id === item.flavorId)
+    const opened = flavor?.containers.filter((c) => c.opened) ?? []
+    const target = opened.find((c) => c.id === item.containerId) ?? defaultOpenedContainer(flavor)
+    const tare = target?.tareGrams
+    const text = item.remainingText ?? ''
+    const measured = text.trim() === '' ? NaN : Number(text)
+    const remainingAfter = Number.isFinite(measured) ? round1(measured - (tare ?? 0)) : NaN
+    const used = target && Number.isFinite(remainingAfter)
+      ? round1(target.remaining - remainingAfter) : NaN
+    return { item, flavor, opened, target, tare, text, measured, remainingAfter, used }
+  })
+
+  // 合計・％・保存に使う使った量。残りモードでは計算結果（0以下は0扱い）。
+  const effectiveItems = items.map((item, idx) => remainingMode
+    ? { ...item, grams: Number.isFinite(rows[idx].used) ? Math.max(0, rows[idx].used) : 0 }
+    : item)
+  const total = round1(effectiveItems.reduce((s, i) => s + i.grams, 0))
   const ratioOf = (grams: number) => (total > 0 ? round1((grams / total) * 100) : 0)
-  const shortages = items.map((i) => {
+  const shortages = remainingMode ? [] : items.map((i) => {
     const f = state.flavors.find((x) => x.id === i.flavorId)
     const need = round1(i.grams)
     const have = f ? openedRemaining(f) : 0
     return { item: i, flavor: f, need, have, short: need > have }
   }).filter((x) => x.short)
 
-  const canSave = items.length > 0 && total > 0 && items.every((i) => i.grams > 0)
+  const canSave = remainingMode
+    ? items.length > 0 && total > 0 && rows.every((r) =>
+        Boolean(r.target) && Number.isFinite(r.remainingAfter)
+        && r.remainingAfter >= 0 && r.used >= 0)
+    : items.length > 0 && total > 0 && items.every((i) => i.grams > 0)
+
+  const changeMode = (mode: RecordInputMode) => {
+    if (mode === inputMode) return
+    // 残りモードで計算した使った量は、従来モードへ戻しても引き継ぐ
+    if (mode === 'used') setItems(effectiveItems)
+    setShortageChoice(null)
+    setInputMode(mode)
+    try { localStorage.setItem(RECORD_MODE_KEY, mode) } catch { /* 覚えられなくてもよい */ }
+  }
 
   // 合計を指定して、現在の比率のまま各フレーバーへ配分し直す
   const scaleToTotal = (target: number) => {
@@ -2795,21 +2909,34 @@ function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
   }
 
   const doSave = (deduct: boolean) => {
+    // 使った量0の行（残りモードで残量が変わらなかったもの）は記録に含めない
+    const saveItems = effectiveItems.filter((i) => i.grams > 0)
+    const saveTotal = round1(saveItems.reduce((s, i) => s + i.grams, 0))
+    const adjustments: RemainingAdjustment[] | undefined = remainingMode
+      ? rows
+          .filter((r) => r.target && r.used > 0)
+          .map((r) => ({
+            flavorId: r.item.flavorId,
+            containerId: r.target!.id,
+            remainingAfter: r.remainingAfter,
+          }))
+      : undefined
     onSave({
-      id: uid(), createdAt: Date.now(), totalGrams: total, rating, memo,
+      id: uid(), createdAt: Date.now(), totalGrams: saveTotal, rating, memo,
       favorite: template?.favorite ?? false, heat, hagal, deducted: deduct,
-      items: items.map((i) => {
+      items: saveItems.map((i) => {
         const f = state.flavors.find((x) => x.id === i.flavorId)
         return {
           flavorId: i.flavorId, brand: f?.brand ?? '', name: f?.name ?? '(削除済み)',
-          ratio: ratioOf(i.grams), grams: round1(i.grams),
+          ratio: saveTotal > 0 ? round1((i.grams / saveTotal) * 100) : 0,
+          grams: round1(i.grams),
         }
       }),
-    }, deduct)
+    }, deduct, adjustments)
   }
 
   const handleSave = () => {
-    if (shortages.length === 0) { doSave(true); return }
+    if (remainingMode || shortages.length === 0) { doSave(true); return }
     setShortageChoice('change')
   }
 
@@ -2837,9 +2964,110 @@ function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
 
   return (
     <Sheet title={isEdit ? '記録を編集' : template ? 'もう一度作る' : 'ミックスを記録'} onClose={onClose}>
-      <label className="field-label">フレーバーと使用量</label>
+      {!template && (
+        <div className="seg record-mode-seg">
+          <button type="button" className={!remainingMode ? 'on' : ''}
+            onClick={() => changeMode('used')}>使った量で入力</button>
+          <button type="button" className={remainingMode ? 'on' : ''}
+            onClick={() => changeMode('remaining')}>残りから計算</button>
+        </div>
+      )}
+      <label className="field-label">
+        {remainingMode ? 'フレーバーと吸った後の残り' : 'フレーバーと使用量'}
+      </label>
+      {remainingMode && (
+        <p className="muted record-mode-guide">
+          吸った後のタッパーを量って入力してください。風袋登録済みなら容器込みでOKです。
+          現在の残量との差が使った量になり、在庫も実測の残りに合います。
+          例: 現在40g → 残り32.5gなら使った量は7.5gです。
+        </p>
+      )}
       {items.map((item, idx) => {
         const f = state.flavors.find((x) => x.id === item.flavorId)
+        const removeBtn = (
+          <button className="mini-btn" aria-label="外す"
+            onClick={() => setItems(items.filter((_, i) => i !== idx))}>✕</button>
+        )
+        if (remainingMode) {
+          const row = rows[idx]
+          const { opened, target, tare } = row
+          const setText = (text: string) =>
+            setItems(items.map((x, i) => i === idx ? { ...x, remainingText: text } : x))
+          return (
+            <div key={idx} className="mix-remaining-row">
+              <div className="mix-remaining-head">
+                <span className="grow">{f ? `${f.name}` : '(削除済み)'}<small className="muted"> {f?.brand}</small></span>
+                {row.used > 0 && (
+                  <span className="muted ratio">（{fmtNum(ratioOf(row.used))}%）</span>
+                )}
+                {removeBtn}
+              </div>
+              {opened.length > 1 && (
+                <div className="chip-row mix-container-chips">
+                  {opened.map((c, i) => (
+                    <button key={c.id} type="button"
+                      className={target?.id === c.id ? 'chip on' : 'chip'}
+                      onClick={() => setItems(items.map((x, j) => j === idx
+                        ? { ...x, containerId: c.id, remainingText: '' } : x))}>
+                      容器{i + 1}（残り{fmtNum(c.remaining)}g）
+                    </button>
+                  ))}
+                </div>
+              )}
+              {target ? (
+                <>
+                  <div className="muted">
+                    現在の残量 {fmtNum(target.remaining)}g
+                    {tare != null && `・風袋 ${fmtNum(tare)}g`}
+                  </div>
+                  <label className="field-label mix-remaining-label">
+                    {tare != null ? '吸った後の量った値（容器込み・g）' : '吸った後の残り（g）'}
+                  </label>
+                  <div className="mix-remaining-input-row">
+                    <input className="text-input grams-input remaining-input" type="number"
+                      inputMode="decimal" step="0.1" min="0"
+                      aria-label={tare != null ? '吸った後の量った値（容器込み・g）' : '吸った後の残り（g）'}
+                      placeholder={tare != null
+                        ? `例: ${fmtNum(round1(target.remaining + tare))}`
+                        : `例: ${fmtNum(target.remaining)}`}
+                      value={row.text}
+                      onChange={(e) => setText(e.target.value)}
+                      onFocus={(e) => e.target.select()} />
+                    <span>g</span>
+                  </div>
+                  {row.text.trim() === '' ? (
+                    <p className="muted mix-remaining-note">量った値を入れると使った量を計算します。</p>
+                  ) : !Number.isFinite(row.measured) || row.remainingAfter < 0 ? (
+                    <p className="warn mix-remaining-note">
+                      {tare != null
+                        ? `量った値が風袋 ${fmtNum(tare)}g より小さいため、残りがマイナスになってしまいます。値を確認してください。`
+                        : '残りは0g以上で入力してください。'}
+                    </p>
+                  ) : row.used < 0 ? (
+                    <p className="warn mix-remaining-note">
+                      残り {fmtNum(row.remainingAfter)}g が現在の残量 {fmtNum(target.remaining)}g
+                      より多いため保存できません。値を確認してください。
+                    </p>
+                  ) : row.used === 0 ? (
+                    <p className="muted mix-remaining-note">
+                      使った量0gのため、このフレーバーは記録に含めません。
+                    </p>
+                  ) : (
+                    <p className="tare-preview">
+                      {tare != null
+                        ? `量った値 ${fmtNum(row.measured)}g − 風袋 ${fmtNum(tare)}g ＝ 残り ${fmtNum(row.remainingAfter)}g → 使った量 ${fmtNum(row.used)}g`
+                        : `残り ${fmtNum(row.remainingAfter)}g → 使った量 ${fmtNum(row.used)}g`}
+                    </p>
+                  )}
+                </>
+              ) : (
+                <p className="warn mix-remaining-note">
+                  開封中の容器がありません。未開封を開けるか、「使った量で入力」に切り替えてください。
+                </p>
+              )}
+            </div>
+          )
+        }
         const setGrams = (g: number) =>
           setItems(items.map((x, i) => i === idx ? { ...x, grams: Math.max(0, round1(g)) } : x))
         return (
@@ -2852,8 +3080,7 @@ function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
             <button className="mini-btn" aria-label="0.5g増やす"
               onClick={() => setGrams(item.grams + 0.5)}>＋</button>
             <span className="muted ratio">（{fmtNum(ratioOf(item.grams))}%）</span>
-            <button className="mini-btn" aria-label="外す"
-              onClick={() => setItems(items.filter((_, i) => i !== idx))}>✕</button>
+            {removeBtn}
           </div>
         )
       })}
@@ -2866,14 +3093,21 @@ function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
           addedIds={new Set(items.map((i) => i.flavorId))}
           onClose={() => setShowPicker(false)}
           onPick={(f) => {
-            setItems([...items, { flavorId: f.id, grams: items.length === 0 ? 15 : 5 }])
+            setItems([...items, {
+              flavorId: f.id,
+              grams: items.length === 0 ? 15 : 5,
+              containerId: defaultOpenedContainer(f)?.id,
+              remainingText: '',
+            }])
             setShowPicker(false)
           }}
         />
       )}
 
-      <label className="field-label">合計 {fmtNum(total)}g</label>
-      {items.length > 0 && (
+      <label className="field-label">
+        {remainingMode ? `合計（使った量） ${fmtNum(total)}g` : `合計 ${fmtNum(total)}g`}
+      </label>
+      {!remainingMode && items.length > 0 && (
         <div className="chip-row">
           {[12, 15, 18].map((g) => (
             <button key={g} className={total === g ? 'chip big-chip on' : 'chip big-chip'}

@@ -600,6 +600,16 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
 .fav.on { color: #e84393; }
 .mix-row { display: flex; align-items: center; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .add-flavor-btn { display: block; width: 100%; margin: 12px 0 4px; padding: 14px; font-size: 16px; }
+/* 記録の入力モード切替と「残りから計算」の行 */
+.record-mode-seg { margin-top: 4px; }
+.record-mode-guide { margin: 0 2px 6px; line-height: 1.6; }
+.mix-remaining-row { padding: 10px 0 12px; border-bottom: 1px solid var(--line); }
+.mix-remaining-head { display: flex; align-items: center; gap: 6px; font-weight: 700; }
+.mix-container-chips { margin: 8px 0 4px; }
+.mix-remaining-label { margin: 10px 0 6px; font-size: 14px; }
+.mix-remaining-input-row { display: flex; align-items: center; gap: 8px; }
+.remaining-input { width: 140px; padding: 10px 8px; font-size: 17px; }
+.mix-remaining-note { margin: 8px 2px 0; line-height: 1.55; }
 
 /* フレーバー2段階選択（メーカー → フレーバー） */
 .picker-guide { margin: 4px 2px 10px; }
