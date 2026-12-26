@@ -8,6 +8,7 @@ import { brandAbbr, brandColor, loadCatalog, type CatalogEntry } from './catalog
 import { BOWL_MAKERS, bowlLabel } from './bowls'
 import { HEAT_CATEGORIES } from './heat'
 import { brandSearchRank, flavorSearchRank, matchesFlavorQuery, normalizeSearch } from './search'
+import { isClearWinner, matchVoiceStock, parseVoiceText } from './voice'
 import {
   BULK_AI_PROMPT, matchCatalog, parseBulkText, repairFlavorNames, summarizeFlavorNameRepairs,
 } from './bulkImport'
@@ -663,6 +664,7 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
   const [showBulk, setShowBulk] = useState(false)
   const [showHelp, setShowHelp] = useState(false)
   const [showBrandPicker, setShowBrandPicker] = useState(false)
+  const [showVoice, setShowVoice] = useState(false)
   // 登録のあるメーカー一覧（選択中のメーカーが無くなっていないかの確認用）
   const allBrands = useMemo(
     () => [...new Set(state.flavors.map((f) => f.brand))],
@@ -801,6 +803,15 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
         <button className="primary-btn small" onClick={() => setShowRegister(true)}>＋ 登録</button>
       </div>
       <div className="bulk-row">
+        {speechSupported() && state.flavors.length > 0 && (
+          <button className="bulk-link voice-link" onClick={() => setShowVoice(true)}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="9" y="3" width="6" height="11" rx="3" />
+              <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" />
+            </svg>
+            音声で残量調整
+          </button>
+        )}
         <button className="bulk-link" onClick={() => setShowBulk(true)}>まとめて登録</button>
         <button className="help-btn" aria-label="棚の見方" onClick={() => setShowHelp(true)}>？</button>
       </div>
@@ -899,6 +910,9 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
         />
       )}
 
+      {showVoice && (
+        <VoiceStockSheet state={state} update={update} onClose={() => setShowVoice(false)} />
+      )}
       {showBulk && (
         <BulkRegisterSheet
           state={state}
@@ -907,6 +921,390 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
         />
       )}
     </section>
+  )
+}
+
+// ---- 音声入力で残量調整 ----
+// 「アフザル アールグレイ 22g」と喋ると、登録済み在庫から該当フレーバーを探し、
+// 確認してから残量をその量に合わせる。棚卸し用に連続入力できる。
+
+interface SpeechRecognitionLike {
+  lang: string
+  interimResults: boolean
+  maxAlternatives: number
+  continuous: boolean
+  onresult: ((e: SpeechRecognitionEventLike) => void) | null
+  onerror: ((e: { error: string }) => void) | null
+  onend: (() => void) | null
+  start: () => void
+  stop: () => void
+  abort: () => void
+}
+interface SpeechRecognitionEventLike {
+  resultIndex: number
+  results: {
+    length: number
+    [index: number]: {
+      isFinal: boolean
+      length: number
+      [index: number]: { transcript: string }
+    }
+  }
+}
+
+function speechSupported(): boolean {
+  return typeof window !== 'undefined' &&
+    ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window)
+}
+
+function createRecognition(): SpeechRecognitionLike | null {
+  const w = window as unknown as Record<string, unknown>
+  const Ctor = (w.SpeechRecognition ?? w.webkitSpeechRecognition) as
+    (new () => SpeechRecognitionLike) | undefined
+  return Ctor ? new Ctor() : null
+}
+
+const VOICE_ERRORS: Record<string, string> = {
+  'not-allowed': 'マイクが許可されていません。ブラウザの設定でマイクを許可してから、もう一度お試しください。',
+  'service-not-allowed': 'マイクが許可されていません。ブラウザの設定でマイクを許可してから、もう一度お試しください。',
+  'no-speech': '聞き取れませんでした。もう少し近くで、はっきり話してみてください。',
+  'audio-capture': 'マイクが使えませんでした。他のアプリがマイクを使っていないか確認してください。',
+  network: '音声認識の通信に失敗しました。通信を確認して、もう一度お試しください。',
+}
+
+type VoicePhase = 'ready' | 'listening' | 'confirm' | 'done'
+
+function VoiceStockSheet({ state, update, onClose }: {
+  state: AppState; update: Update; onClose: () => void
+}) {
+  const [phase, setPhase] = useState<VoicePhase>('ready')
+  const [text, setText] = useState('')
+  const [interim, setInterim] = useState('')
+  const [error, setError] = useState('')
+  const [amountText, setAmountText] = useState('')
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [containerId, setContainerId] = useState<string | null>(null)
+  const [applied, setApplied] = useState<{
+    flavorId: string
+    containers: Flavor['containers']
+    historyId: string
+    label: string
+  } | null>(null)
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null)
+  const gotFinalRef = useRef(false)
+  // 聞き取り完了時の候補判定に使う最新の在庫
+  const flavorsRef = useRef(state.flavors)
+  flavorsRef.current = state.flavors
+
+  const parsed = useMemo(() => parseVoiceText(text), [text])
+  const candidates = useMemo(
+    () => (text.trim() ? matchVoiceStock(parsed.query, state.flavors) : []),
+    [text, parsed.query, state.flavors],
+  )
+  const selected = candidates.find((c) => c.flavor.id === selectedId)?.flavor ?? null
+  const openedContainers = selected?.containers.filter((c) => c.opened) ?? []
+  const targetContainer =
+    openedContainers.find((c) => c.id === containerId) ??
+    [...openedContainers].sort((a, b) => b.remaining - a.remaining)[0] ??
+    null
+  const currentRemaining = selected
+    ? (targetContainer ? targetContainer.remaining : openedRemaining(selected))
+    : 0
+  const amount = amountText.trim() === '' ? null : Number(amountText)
+  const amountValid = amount != null && Number.isFinite(amount) && amount >= 0 && amount <= 1000
+
+  // 聞き取り結果（候補が複数返る場合は在庫に当たるものを優先）を解析して確認画面へ
+  const handleTranscript = (alternatives: string[]) => {
+    let best = alternatives[0] ?? ''
+    let bestScore = -1
+    for (const alt of alternatives) {
+      const p = parseVoiceText(alt)
+      const hits = matchVoiceStock(p.query, flavorsRef.current)
+      const score = (hits.length > 0 ? 2 : 0) + (p.amount != null ? 1 : 0) +
+        (isClearWinner(hits) ? 1 : 0)
+      if (score > bestScore) { bestScore = score; best = alt }
+    }
+    applyText(best)
+  }
+
+  const applyText = (value: string) => {
+    const p = parseVoiceText(value)
+    const hits = matchVoiceStock(p.query, flavorsRef.current)
+    setText(value)
+    setAmountText(p.amount != null ? String(p.amount) : '')
+    setSelectedId(isClearWinner(hits) ? hits[0].flavor.id : null)
+    setContainerId(null)
+    setError('')
+    setPhase('confirm')
+  }
+
+  const startListening = () => {
+    const recognition = createRecognition()
+    if (!recognition) {
+      setError('このブラウザでは音声入力が使えません。SafariやChromeで開いてみてください。')
+      return
+    }
+    recognitionRef.current?.abort()
+    recognitionRef.current = recognition
+    gotFinalRef.current = false
+    recognition.lang = 'ja-JP'
+    recognition.interimResults = true
+    recognition.maxAlternatives = 3
+    recognition.continuous = false
+    recognition.onresult = (e) => {
+      let interimText = ''
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const result = e.results[i]
+        if (result.isFinal) {
+          gotFinalRef.current = true
+          const alternatives = Array.from(
+            { length: result.length }, (_, j) => result[j].transcript,
+          )
+          handleTranscript(alternatives)
+        } else {
+          interimText += result[0].transcript
+        }
+      }
+      setInterim(interimText)
+    }
+    recognition.onerror = (e) => {
+      if (e.error === 'aborted') return
+      setError(VOICE_ERRORS[e.error] ?? '聞き取りに失敗しました。もう一度お試しください。')
+      setPhase((prev) => (prev === 'listening' ? 'ready' : prev))
+    }
+    recognition.onend = () => {
+      setInterim('')
+      setPhase((prev) => (prev === 'listening' && !gotFinalRef.current ? 'ready' : prev))
+    }
+    setError('')
+    setInterim('')
+    setPhase('listening')
+    try {
+      recognition.start()
+    } catch {
+      setError('聞き取りを開始できませんでした。もう一度ボタンを押してください。')
+      setPhase('ready')
+    }
+  }
+
+  const stopListening = () => {
+    recognitionRef.current?.stop()
+    setPhase('ready')
+  }
+
+  // 開いたらすぐ聞き取り開始（許可ダイアログが出たら許可してもらう）
+  useEffect(() => {
+    startListening()
+    return () => recognitionRef.current?.abort()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const apply = () => {
+    if (!selected || !amountValid || amount == null) return
+    const flavor = selected
+    const newRemaining = round1(amount)
+    const target = targetContainer
+    const current = target ? target.remaining : openedRemaining(flavor)
+    const delta = round1(newRemaining - current)
+    const historyId = uid()
+    setApplied({
+      flavorId: flavor.id,
+      containers: flavor.containers,
+      historyId,
+      label: `${flavor.brand} ${flavor.name} の残量を ${newRemaining}g にしました`,
+    })
+    update((s) => ({
+      ...s,
+      flavors: s.flavors.map((f) => {
+        if (f.id !== flavor.id) return f
+        if (target) {
+          return {
+            ...f, updatedAt: Date.now(),
+            containers: f.containers.map((c) =>
+              c.id === target.id ? { ...c, remaining: newRemaining } : c),
+          }
+        }
+        return delta >= 0 ? restoreTo(f, delta) : deductFrom(f, -delta)
+      }),
+      history: [...s.history, {
+        id: historyId, flavorId: flavor.id, at: Date.now(), delta,
+        reason: '音声入力で量り直した',
+      }],
+    }), `${flavor.name} の残量を ${newRemaining}g にしました`, true)
+    setPhase('done')
+  }
+
+  const undoApplied = () => {
+    if (!applied) return
+    update((s) => ({
+      ...s,
+      flavors: s.flavors.map((f) =>
+        f.id === applied.flavorId
+          ? { ...f, containers: applied.containers, updatedAt: Date.now() }
+          : f),
+      history: s.history.filter((h) => h.id !== applied.historyId),
+    }), '元に戻しました')
+    setApplied(null)
+    setPhase('ready')
+  }
+
+  const continueInput = () => {
+    setText('')
+    setAmountText('')
+    setSelectedId(null)
+    setContainerId(null)
+    setApplied(null)
+    startListening()
+  }
+
+  return (
+    <Sheet title="音声で残量調整" onClose={onClose}>
+      <p className="muted voice-guide">
+        「アフザル アールグレイ 22g」のように、ブランド・フレーバー名・残量を話してください。
+        数値は容器込みの重さではなく、残量そのものです。
+      </p>
+      {error && <p className="warn">{error}</p>}
+
+      {phase === 'ready' && (
+        <div className="voice-center">
+          <button className="voice-mic-btn" onClick={startListening} aria-label="聞き取り開始">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="9" y="3" width="6" height="11" rx="3" />
+              <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" />
+            </svg>
+          </button>
+          <p className="muted">タップして話す</p>
+        </div>
+      )}
+
+      {phase === 'listening' && (
+        <div className="voice-center">
+          <button className="voice-mic-btn listening" onClick={stopListening} aria-label="聞き取りを止める">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="9" y="3" width="6" height="11" rx="3" />
+              <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" />
+            </svg>
+          </button>
+          <p className="voice-interim">{interim || '聞き取っています…'}</p>
+          <button className="ghost-btn" onClick={stopListening}>止める</button>
+        </div>
+      )}
+
+      {phase === 'confirm' && (
+        <>
+          <label className="field-label">聞き取った内容（直せます）</label>
+          <div className="row-gap">
+            <input
+              className="text-input grow" value={text}
+              onChange={(e) => setText(e.target.value)}
+              placeholder="例: アフザル アールグレイ 22g"
+            />
+            <button className="secondary-btn" onClick={() => applyText(text)}>解析し直す</button>
+          </div>
+
+          {candidates.length === 0 ? (
+            <p className="warn">
+              在庫に合うフレーバーが見つかりませんでした。
+              登録済みのブランド名・フレーバー名で、もう一度話してみてください。
+            </p>
+          ) : (
+            <>
+              {candidates.length > 1 && !selected && (
+                <p className="muted">候補が複数あります。どれか選んでください。</p>
+              )}
+              <ul className="picker-list">
+                {candidates.map(({ flavor }) => (
+                  <li key={flavor.id}>
+                    <button
+                      className={`picker-row${selectedId === flavor.id ? ' on' : ''}`}
+                      onClick={() => { setSelectedId(flavor.id); setContainerId(null) }}
+                    >
+                      <span className="picker-row-main">
+                        <span className="brand-tab-dot" style={{ background: brandColor(flavor.brand) }} />
+                        <span className="picker-row-name">{flavor.name}</span>
+                        <span className="muted">{flavor.brand}</span>
+                      </span>
+                      <span className="picker-row-meta">
+                        <span className="muted">現在 {openedRemaining(flavor)}g</span>
+                        {selectedId === flavor.id && <span className="picker-check" aria-hidden="true">✓</span>}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+
+          <label className="field-label">残量（g）</label>
+          <input
+            className="text-input" inputMode="decimal" placeholder="例: 22"
+            value={amountText} onChange={(e) => setAmountText(e.target.value)}
+          />
+          {parsed.amount == null && (
+            <p className="warn">数値が聞き取れませんでした。残量を入力してください。</p>
+          )}
+
+          {selected && openedContainers.length > 1 && (
+            <>
+              <label className="field-label">どの容器の残量ですか</label>
+              <div className="row-gap voice-container-chips">
+                {openedContainers.map((c, i) => (
+                  <button
+                    key={c.id}
+                    className={`secondary-btn${targetContainer?.id === c.id ? ' on' : ''}`}
+                    onClick={() => setContainerId(c.id)}
+                  >
+                    容器{i + 1}（現在 {c.remaining}g）
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+
+          {selected && amountValid && (
+            <div className="voice-confirm-box">
+              <p>
+                <strong>{selected.brand} {selected.name}</strong> の残量を{' '}
+                <strong>{round1(amount!)}g</strong> にします（現在 {currentRemaining}g）
+              </p>
+              {targetContainer?.tareGrams != null && (
+                <p className="muted">
+                  容器の重さ（{targetContainer.tareGrams}g）が登録済みですが、
+                  この数値は残量そのものとして扱います（容器込みではありません）。
+                </p>
+              )}
+              {!targetContainer && (
+                <p className="muted">
+                  開封中の容器がないため、新しい開封中容器として登録します（未開封はそのままです）。
+                </p>
+              )}
+            </div>
+          )}
+
+          <button
+            className="primary-btn" onClick={apply}
+            disabled={!selected || !amountValid}
+          >
+            この内容で反映
+          </button>
+          <div className="row-gap">
+            <button className="secondary-btn grow" onClick={startListening}>もう一度話す</button>
+            <button className="ghost-btn grow" onClick={onClose}>閉じる</button>
+          </div>
+        </>
+      )}
+
+      {phase === 'done' && applied && (
+        <div className="voice-center">
+          <p className="voice-done-label">✓ {applied.label}</p>
+          <button className="primary-btn" onClick={continueInput}>続けて入力</button>
+          <div className="row-gap">
+            <button className="secondary-btn grow" onClick={undoApplied}>元に戻す</button>
+            <button className="ghost-btn grow" onClick={onClose}>閉じる</button>
+          </div>
+        </div>
+      )}
+    </Sheet>
   )
 }
 

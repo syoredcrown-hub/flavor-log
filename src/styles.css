@@ -881,3 +881,33 @@ div.bulk-legend-note { margin-left: 0; }
 
 /* 記録入力中からの所有リスト追加 */
 .add-owned-btn { padding: 0 12px; margin: 6px 2px; color: var(--accent); }
+
+/* 音声入力で残量調整 */
+.voice-link { margin-right: auto; display: inline-flex; align-items: center; gap: 5px; }
+.voice-link svg { width: 17px; height: 17px; }
+.voice-guide { line-height: 1.6; margin: 0 0 8px; }
+.voice-center { text-align: center; padding: 14px 0 6px; }
+.voice-mic-btn {
+  width: 84px; height: 84px; border-radius: 50%; border: none;
+  background: linear-gradient(180deg, #15948c, var(--accent)); color: #fff;
+  display: inline-flex; align-items: center; justify-content: center;
+  box-shadow: 0 8px 20px rgba(18, 128, 122, 0.32), inset 0 1px 0 rgba(255,255,255,.35);
+}
+.voice-mic-btn svg { width: 38px; height: 38px; }
+.voice-mic-btn.listening { animation: voice-pulse 1.2s ease-in-out infinite; }
+@keyframes voice-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(18, 128, 122, 0.45), 0 8px 20px rgba(18, 128, 122, 0.32); }
+  50% { box-shadow: 0 0 0 16px rgba(18, 128, 122, 0), 0 8px 20px rgba(18, 128, 122, 0.32); }
+}
+.voice-interim { font-size: 18px; font-weight: 700; min-height: 28px; margin: 14px 0 4px; }
+.voice-confirm-box {
+  background: var(--accent-soft); border-radius: 16px;
+  padding: 14px 16px; margin: 14px 0 4px; line-height: 1.6;
+}
+.voice-confirm-box p { margin: 0; }
+.voice-confirm-box .muted { margin-top: 6px; }
+.voice-container-chips { flex-wrap: wrap; }
+.voice-container-chips .secondary-btn.on {
+  background: var(--accent); color: #fff;
+}
+.voice-done-label { font-size: 18px; font-weight: 800; line-height: 1.6; }

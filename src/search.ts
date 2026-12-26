@@ -187,6 +187,7 @@ yoghurt: ['ヨーグルト'], chestnut: ['クリ', 'チェスナット'],
 // 飲み物・お茶
 beer: ['ビール'], champagne: ['シャンパン'], chai: ['チャイ'],
 coffee: ['コーヒー'], cola: ['コーラ'], energy: ['エナジー'],
+earl: ['アール'], grey: ['グレイ', 'グレ'], gray: ['グレイ', 'グレ'],
 hojicha: ['ホウジチャ'], latte: ['ラテ'], lemonade: ['レモネード'],
 matcha: ['マッチャ'], mojito: ['モヒート'], soda: ['ソーダ'],
 tea: ['ティー', 'チャ', 'コウチャ'], wine: ['ワイン'],
@@ -262,7 +263,9 @@ return hit
 // 例: "Lemon Mint" → ["レモンミント", "レモン", "ミント"]
 function nameReadingKeys(name: string): string[] {
 const words = name.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
-const perWord = words.map((w) => (WORD_READINGS[w]?? []).map(normalizeSearch))
+// 数字だけの単語（Love 66 の 66 等）はそのまま読みとして扱う
+const perWord = words.map((w) =>
+/^\d+$/.test(w) ? [w] : (WORD_READINGS[w]?? []).map(normalizeSearch))
 const keys = new Set<string>()
 for (const list of perWord) for (const r of list) keys.add(r)
 // 全単語に読みがある場合は連結形も（レモンミント のような複合入力用）
