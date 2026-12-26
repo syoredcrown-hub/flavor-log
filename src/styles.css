@@ -505,12 +505,17 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
 .sheet-backdrop {
   position: fixed; inset: 0; background: rgba(20, 40, 40, 0.45); z-index: 50;
   display: flex; align-items: flex-end; justify-content: center;
+  /* シート外（背景部分）でのホイール／タッチで背景ページをスクロールさせない。
+     背景自体のスクロールロックは Sheet コンポーネント側でも行う */
+  overscroll-behavior: contain; touch-action: none;
 }
 .sheet {
   background: var(--bg); width: 100%; max-width: 640px;
-  /* キーボード表示時は backdrop が見えている範囲に縮むので、その中に収める */
-  max-height: min(92dvh, 100%); overflow-y: auto;
+  /* キーボード表示時は backdrop が見えている範囲に縮むので、その中に収める。
+     内容が多い場合はシート内がスクロールし、下部のボタンまで到達できる */
+  max-height: min(92dvh, 100%); min-height: 0; overflow-y: auto;
   -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
+  touch-action: pan-y pinch-zoom;
   border-radius: 24px 24px 0 0; padding: 20px 20px 32px;
 }
 .sheet:has(.form-actions) { padding-bottom: 0; }

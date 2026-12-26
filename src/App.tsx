@@ -174,20 +174,82 @@ function EmptyCard({ title, text, actionLabel, onAction }: {
   )
 }
 
+// シート表示中は背景ページをスクロールさせない（シート内だけスクロールさせる）。
+// シートが入れ子になることがあるため、開いている数を数えて最後の1枚で解除する。
+let sheetScrollLockCount = 0
+let sheetScrollLockRestore: (() => void) | null = null
+
+function lockBackgroundScroll() {
+  sheetScrollLockCount += 1
+  if (sheetScrollLockCount > 1) return
+  const html = document.documentElement
+  const body = document.body
+  const prev = {
+    htmlOverflow: html.style.overflow,
+    htmlOverscroll: html.style.overscrollBehavior,
+    bodyOverflow: body.style.overflow,
+    bodyOverscroll: body.style.overscrollBehavior,
+    bodyPaddingRight: body.style.paddingRight,
+  }
+  // スクロールバーが消える分だけ右に余白を足して、背景の横ずれを防ぐ（PC）
+  const scrollbarWidth = window.innerWidth - html.clientWidth
+  html.style.overflow = 'hidden'
+  html.style.overscrollBehavior = 'none'
+  body.style.overflow = 'hidden'
+  body.style.overscrollBehavior = 'none'
+  if (scrollbarWidth > 0) {
+    const current = parseFloat(getComputedStyle(body).paddingRight) || 0
+    body.style.paddingRight = `${current + scrollbarWidth}px`
+  }
+  sheetScrollLockRestore = () => {
+    html.style.overflow = prev.htmlOverflow
+    html.style.overscrollBehavior = prev.htmlOverscroll
+    body.style.overflow = prev.bodyOverflow
+    body.style.overscrollBehavior = prev.bodyOverscroll
+    body.style.paddingRight = prev.bodyPaddingRight
+  }
+}
+
+function unlockBackgroundScroll() {
+  sheetScrollLockCount = Math.max(0, sheetScrollLockCount - 1)
+  if (sheetScrollLockCount > 0) return
+  sheetScrollLockRestore?.()
+  sheetScrollLockRestore = null
+}
+
 function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   // スマホでキーボードが出ても、シートがキーボードの上に収まるように
   // visualViewport（実際に見えている範囲）に合わせて高さを調整する。
+  // ただし見えている範囲がウィンドウより縮んでいる時（キーボード表示など）だけ
+  // 適用する。PCでページをスクロールした状態だと offsetTop の解釈次第で
+  // backdrop 全体が下にずれ、シート下部が画面外に出てしまうため。
   const [viewport, setViewport] = useState<{ height: number; offsetTop: number } | null>(null)
+  useEffect(() => {
+    lockBackgroundScroll()
+    return unlockBackgroundScroll
+  }, [])
   useEffect(() => {
     const vv = window.visualViewport
     if (!vv) return
-    const update = () => setViewport({ height: vv.height, offsetTop: vv.offsetTop })
+    const update = () => {
+      const innerHeight = window.innerHeight
+      if (vv.height >= innerHeight - 2) {
+        setViewport(null)
+        return
+      }
+      const height = Math.min(vv.height, innerHeight)
+      // backdrop の下端が画面下端より下に行かないように offsetTop を抑える
+      const offsetTop = Math.min(Math.max(0, vv.offsetTop), Math.max(0, innerHeight - height))
+      setViewport({ height, offsetTop })
+    }
     update()
     vv.addEventListener('resize', update)
     vv.addEventListener('scroll', update)
+    window.addEventListener('resize', update)
     return () => {
       vv.removeEventListener('resize', update)
       vv.removeEventListener('scroll', update)
+      window.removeEventListener('resize', update)
     }
   }, [])
   return (
