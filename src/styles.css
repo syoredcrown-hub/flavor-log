@@ -254,12 +254,20 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
   padding: 2px 10px; font-size: 13px; font-weight: 700; margin-left: 8px;
   white-space: nowrap; vertical-align: 2px;
 }
-.want-chip.owned { background: var(--accent-soft); color: var(--accent); }
-.want-chip.planned { background: #e6efec; color: #52706e; }
+/* 在庫ありは残量まで出すので、濃い色で目立たせる */
+.want-chip.owned { background: var(--accent); color: #fff; margin-left: 0; }
+.want-chip.planned { background: #e6efec; color: #52706e; margin-left: 0; }
 .want-add-btn { margin: 0 0 12px; }
 /* 欲しい追加シートの候補はシート本文のスクロールに任せる */
 .want-list { max-height: none; }
+.want-list li button {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px;
+}
+.want-main { flex: 1 1 180px; min-width: 0; }
+/* 在庫にある候補は行全体を薄い色にして、持っていないものと区別する */
+.want-list li button.want-owned-row { background: var(--accent-soft); }
 .want-list li button:disabled { opacity: 0.55; cursor: default; }
+.want-list li button.want-owned-row:disabled { opacity: 0.8; }
 .dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 6px; }
 
 /* 棚表示 */

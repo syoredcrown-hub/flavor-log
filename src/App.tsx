@@ -5032,16 +5032,28 @@ function WantFlavorSheet({ state, update, onClose }: {
           {results.map((c) => {
             const key = keyOf(c.brand, c.name)
             const planned = plannedKeys.has(key)
-            const owned = ownedByKey.has(key)
+            const ownedFlavor = ownedByKey.get(key)
+            // 在庫ありは開封残量と未開封を分けて出し、買い足すか判断しやすくする
+            const ownedLabel = ownedFlavor && (() => {
+              const opened = openedRemaining(ownedFlavor)
+              const unopened = unopenedGrams(ownedFlavor)
+              const parts = [
+                ...(opened > 0 || unopened === 0 ? [`残り${opened}g`] : []),
+                ...(unopened > 0 ? [`未開封${unopened}g`] : []),
+              ]
+              return `在庫あり ${parts.join('＋')}`
+            })()
             return (
               <li key={`${c.brand}-${c.name}`}>
-                <button type="button" disabled={planned} onClick={() => add(c)}>
-                  <span className="dot" style={{ background: brandColor(c.brand) }} />
-                  {c.name}<small className="muted"> {c.brand}・{leafLabel(c.leaf)}
-                    {c.sizes.length > 0 && `・${c.sizes.map((s) => `${s.grams}g`).join('/')}`}</small>
-                  {planned
-                    ? <span className="want-chip planned">予定済み</span>
-                    : owned && <span className="want-chip owned">在庫あり</span>}
+                <button type="button" disabled={planned} onClick={() => add(c)}
+                  className={ownedFlavor ? 'want-owned-row' : undefined}>
+                  <span className="want-main">
+                    <span className="dot" style={{ background: brandColor(c.brand) }} />
+                    {c.name}<small className="muted"> {c.brand}・{leafLabel(c.leaf)}
+                      {c.sizes.length > 0 && `・${c.sizes.map((s) => `${s.grams}g`).join('/')}`}</small>
+                  </span>
+                  {ownedLabel && <span className="want-chip owned">{ownedLabel}</span>}
+                  {planned && <span className="want-chip planned">予定済み</span>}
                 </button>
               </li>
             )
