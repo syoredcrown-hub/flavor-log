@@ -1071,34 +1071,23 @@ const VOICE_ERRORS: Record<string, string> = {
 
 // 音声認識セッションの管理（残量調整・記録入力で共通）。
 //
-// 以前は各シートが recognition を直接扱っていたため、次の競合で
-// 「ときどき反応しない／聞き取り中のまま固まる」ことがあった。
-// - 前回セッションの abort は非同期で、遅れて届く onend/onerror が
-//   新しい聞き取りの状態を巻き戻す（古いイベントの識別がなかった）
-// - iOS Safari では開始直後に error:'aborted' で終わることがあるが、
-//   それを無視していたため「聞き取り中」のまま固まった
-// - onend が来ないまま無言で止まるケースにタイムアウトがなかった
+// 「1回目は認識するが2回目が反応しない」報告への対策として、
+// recognition.start() は必ずボタン押下の同期処理の中で呼ぶ。
+// iOS Safari では、ユーザー操作から切り離れたタイマー経由の start
+// （自動再試行・後始末完了後のキュー開始・解放待ち後の開始）が
+// マイク許可の下りないまま無言で失敗することがあるため、
+// タイマー経由の開始は一切しない。開始に失敗したら理由とエラー種別を
+// 表示して待機（大きなマイクボタン）に戻し、押してもらって再開する。
 //
-// 対策として、セッションごとに識別して古いイベントを捨てる。
-// 終了時は即 abort せず stop して実際の onend を待ち、オーディオ
-// セッション解放の間隔を空けてから次を開始する（後始末中の開始は
-// キューする）。開始失敗は間隔を広げながら最大3回自動再試行し、
-// それでも駄目なら理由を表示して待機に戻す。
+// あわせて、古いセッションの遅れたイベントが新しい聞き取りを
+// 巻き戻さないようセッションごとに識別し、無言終了・無反応には
+// タイムアウトで出口を作る。
 let activeRecognition: SpeechRecognitionLike | null = null
-// 前回セッションが実際に終了（onend）した時刻。iOS Safari では
-// abort/stop を呼んだ直後ではなく、onend の後もしばらくオーディオ
-// セッションの解放が続くため、その間に次の start を呼ぶと
-// 「1回目は認識するが2回目が反応しない」状態になりやすい。
-let lastRecognitionEndedAt = 0
-// onend から次の開始までに空ける間隔（オーディオセッション解放待ち）
-const VOICE_RESTART_DELAY_MS = 900
-// onstart が来ない場合は早めに見切って自動再試行へ回す
+// onstart が来ない場合は早めに見切って待機に戻す
 const VOICE_START_TIMEOUT_MS = 3500
 const VOICE_SILENCE_TIMEOUT_MS = 15000
 // 最終結果・エラー後に onend を待つ上限（来なければ強制破棄）
 const VOICE_END_WAIT_MS = 1600
-// 開始失敗時の自動再試行（最大3回、間隔を広げていく）
-const VOICE_RETRY_DELAYS_MS = [700, 1200, 1800]
 
 interface VoiceSession {
   recognition: SpeechRecognitionLike
@@ -1109,6 +1098,22 @@ interface VoiceSession {
   finished: boolean
 }
 
+// ビルド日時（バージョン）表示。音声シートと設定画面で共用し、
+// 端末に古い版がキャッシュされていないか確認できるようにする。
+function buildVersionLabel(): string {
+  const builtAt = new Date(__BUILD_TIME__)
+  return Number.isNaN(builtAt.getTime())
+    ? __BUILD_TIME__
+    : builtAt.toLocaleString('ja-JP', {
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit',
+    })
+}
+
+function VoiceVersionNote() {
+  return <p className="muted voice-version">バージョン: {buildVersionLabel()} ビルド</p>
+}
+
 function useVoiceRecognition(onFinal: (alternatives: string[]) => void) {
   const [listening, setListening] = useState(false)
   const [interim, setInterim] = useState('')
@@ -1117,23 +1122,15 @@ function useVoiceRecognition(onFinal: (alternatives: string[]) => void) {
   onFinalRef.current = onFinal
   const sessionRef = useRef<VoiceSession | null>(null)
   const watchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const pendingStartRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const endWaitRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const listeningRef = useRef(false)
   const mountedRef = useRef(true)
-  // start の世代。stop・シートを閉じる等で進めると、予約済みの
-  // 自動再試行やキュー済み開始が古い世代として無効になる。
+  // start の世代。stop・再開始・シートを閉じる等で進めると、
+  // 古いセッションの後始末完了時の処理が無効になる。
   const generationRef = useRef(0)
-  // 後始末中に開始が押された場合のキュー（後始末完了後に開始する）
-  const queuedStartRef = useRef(false)
 
   const clearWatchdog = () => {
     if (watchdogRef.current) clearTimeout(watchdogRef.current)
     watchdogRef.current = null
-  }
-  const clearPendingStart = () => {
-    if (pendingStartRef.current) clearTimeout(pendingStartRef.current)
-    pendingStartRef.current = null
   }
   const clearEndWait = () => {
     if (endWaitRef.current) clearTimeout(endWaitRef.current)
@@ -1141,7 +1138,6 @@ function useVoiceRecognition(onFinal: (alternatives: string[]) => void) {
   }
 
   // セッションを完全に破棄する（ハンドラを外して abort）。
-  // 通常の終了経路では settleSession 経由で onend を待ってから呼ぶ。
   const disposeSession = (session: VoiceSession) => {
     if (session.finished) return
     session.finished = true
@@ -1154,19 +1150,13 @@ function useVoiceRecognition(onFinal: (alternatives: string[]) => void) {
     recognition.onerror = null
     recognition.onend = null
     if (sessionRef.current === session) sessionRef.current = null
-    if (activeRecognition === recognition) {
-      activeRecognition = null
-      lastRecognitionEndedAt = Date.now()
-    }
+    if (activeRecognition === recognition) activeRecognition = null
     try { recognition.abort() } catch { /* 終了済みなら無視 */ }
   }
 
   const stop = () => {
     generationRef.current += 1
-    queuedStartRef.current = false
-    clearPendingStart()
     if (sessionRef.current) disposeSession(sessionRef.current)
-    listeningRef.current = false
     setListening(false)
     setInterim('')
   }
@@ -1176,221 +1166,166 @@ function useVoiceRecognition(onFinal: (alternatives: string[]) => void) {
   useEffect(() => {
     mountedRef.current = true
     const onVisibility = () => {
-      if (document.visibilityState === 'hidden' &&
-          (sessionRef.current || pendingStartRef.current)) {
+      if (document.visibilityState === 'hidden' && sessionRef.current) {
         stop()
-        setError('聞き取りが中断されました。もう一度マイクボタンを押してください。')
+        setError('聞き取りが中断されました。もう一度マイクボタンを押してください。（エラー: interrupted）')
       }
     }
     document.addEventListener('visibilitychange', onVisibility)
     return () => {
       mountedRef.current = false
       generationRef.current += 1
-      queuedStartRef.current = false
       document.removeEventListener('visibilitychange', onVisibility)
-      clearPendingStart()
       if (sessionRef.current) disposeSession(sessionRef.current)
-      listeningRef.current = false
     }
     // stop/disposeSession は ref と setState だけを使うため初回分でよい
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const start = (attempt = 0, generation = generationRef.current) => {
-    if (!mountedRef.current || generation !== generationRef.current) return
-    // 前回セッションが後始末中（onend 待ち）なら、完了後に開始するよう
-    // キューする。ここで黙って捨てると「押しても反応しない」になる。
-    const current = sessionRef.current
-    if (current && !current.finished) {
-      if (current.settling) {
-        queuedStartRef.current = true
-        listeningRef.current = true
-        setListening(true)
-        setError('')
-        setInterim('マイクを準備しています…')
-      }
-      return
+  // ボタン押下の同期処理の中で呼ぶこと。タイマー経由で呼ぶと
+  // iOS Safari でマイク許可が下りず無言失敗することがある。
+  const start = () => {
+    if (!mountedRef.current) return
+    const generation = ++generationRef.current
+    // 前回セッション（後始末中含む）や別シートの残存セッションは
+    // 同期的に破棄してから、その場で新しいセッションを開始する。
+    // 後始末完了を待ってタイマーで開始する方式は使わない。
+    if (sessionRef.current) disposeSession(sessionRef.current)
+    if (activeRecognition) {
+      activeRecognition.onstart = null
+      activeRecognition.onresult = null
+      activeRecognition.onerror = null
+      activeRecognition.onend = null
+      try { activeRecognition.abort() } catch { /* 無視 */ }
+      activeRecognition = null
     }
-    if (listeningRef.current && attempt === 0 && pendingStartRef.current) return
     const recognition = createRecognition()
     if (!recognition) {
-      listeningRef.current = false
       setListening(false)
-      setError('このブラウザでは音声入力が使えません。SafariやChromeで開いてみてください。')
+      setError('このブラウザでは音声入力が使えません。SafariやChromeで開いてみてください。（エラー: not-supported）')
       return
     }
-    listeningRef.current = true
     setListening(true)
     setError('')
-    setInterim(attempt > 0 ? 'マイクを準備しています…' : '')
+    setInterim('')
 
-    const launch = () => {
-      pendingStartRef.current = null
-      if (!mountedRef.current || generation !== generationRef.current) return
-      // 別シート等の前回セッションが残っていたら先に破棄し、
-      // オーディオセッション解放を待ってから改めて開始する
-      if (activeRecognition && activeRecognition !== recognition) {
-        activeRecognition.onstart = null
-        activeRecognition.onresult = null
-        activeRecognition.onerror = null
-        activeRecognition.onend = null
-        try { activeRecognition.abort() } catch { /* 無視 */ }
-        activeRecognition = null
-        lastRecognitionEndedAt = Date.now()
-        pendingStartRef.current = setTimeout(
-          () => start(attempt, generation), VOICE_RESTART_DELAY_MS)
-        return
-      }
-      const session: VoiceSession = {
-        recognition, started: false, settling: false, finished: false,
-      }
-      sessionRef.current = session
-      activeRecognition = recognition
-      recognition.lang = 'ja-JP'
-      recognition.interimResults = true
-      recognition.maxAlternatives = 3
-      recognition.continuous = false
+    const session: VoiceSession = {
+      recognition, started: false, settling: false, finished: false,
+    }
+    sessionRef.current = session
+    activeRecognition = recognition
+    recognition.lang = 'ja-JP'
+    recognition.interimResults = true
+    recognition.maxAlternatives = 3
+    // continuous=true でセッションを長く使い回す方式は、確認画面の間も
+    // マイクが開きっぱなしになり、無音で iOS 側が終了させることもあるため
+    // 採用しない。1回ごとに開始し直し、開始は必ずボタン押下で行う。
+    recognition.continuous = false
 
-      // 結果・エラー確定後の後始末。いきなり abort せず、stop して
-      // 実際の onend を待つ（上限まで来なければ強制破棄）。
-      // 後始末が済んでから、自動再試行・キュー済み開始・エラー表示へ進む。
-      const settle = (next: () => void) => {
-        if (session.settling || session.finished) return
-        session.settling = true
-        clearWatchdog()
-        let proceeded = false
-        const proceed = () => {
-          if (proceeded) return
-          proceeded = true
-          clearEndWait()
-          disposeSession(session)
-          next()
-        }
-        recognition.onstart = null
-        recognition.onresult = null
-        recognition.onerror = null
-        recognition.onend = proceed
-        endWaitRef.current = setTimeout(proceed, VOICE_END_WAIT_MS)
-        try {
-          if (session.started) recognition.stop()
-          else recognition.abort()
-        } catch {
-          proceed()
-        }
-      }
+    const isCurrent = () =>
+      !session.settling && !session.finished && sessionRef.current === session
 
-      const fail = (message: string, retryable = false) => {
-        if (session.settling || session.finished) return
-        settle(() => {
-          if (!mountedRef.current || generation !== generationRef.current) return
-          // キュー済みの開始があれば、エラー表示よりそちらを優先する
-          if (queuedStartRef.current) {
-            queuedStartRef.current = false
-            start(0, generation)
-            return
-          }
-          // 開始直後の aborted/network/audio-capture や onstart 無反応は
-          // 前回セッションの後始末と競合していることが多いので、
-          // 間隔を広げながら最大3回まで自動再試行する
-          if (retryable && attempt < VOICE_RETRY_DELAYS_MS.length) {
-            setInterim('マイクを準備しています…')
-            pendingStartRef.current = setTimeout(() => {
-              pendingStartRef.current = null
-              start(attempt + 1, generation)
-            }, VOICE_RETRY_DELAYS_MS[attempt])
-            return
-          }
-          listeningRef.current = false
-          setListening(false)
-          setInterim('')
-          setError(message)
-        })
+    // 結果・エラー確定後の後始末。stop して実際の onend を待つ
+    // （上限まで来なければ強制破棄）。ここから次の開始はしない。
+    const settle = (next: () => void) => {
+      if (session.settling || session.finished) return
+      session.settling = true
+      clearWatchdog()
+      let proceeded = false
+      const proceed = () => {
+        if (proceeded) return
+        proceeded = true
+        clearEndWait()
+        disposeSession(session)
+        // すでに次の開始・停止が起きていたら古い処理は捨てる
+        if (mountedRef.current && generation === generationRef.current) next()
       }
-      const armWatchdog = (ms: number, message: string, retryable = false) => {
-        clearWatchdog()
-        watchdogRef.current = setTimeout(() => fail(message, retryable), ms)
-      }
-      const isCurrent = () =>
-        !session.settling && !session.finished && sessionRef.current === session
-
-      recognition.onstart = () => {
-        if (!isCurrent()) return
-        session.started = true
-        setInterim('')
-        armWatchdog(VOICE_SILENCE_TIMEOUT_MS,
-          '聞き取れませんでした。もう一度マイクボタンを押して話してください。')
-      }
-      recognition.onresult = (e) => {
-        if (!isCurrent()) return
-        let interimText = ''
-        for (let i = e.resultIndex; i < e.results.length; i++) {
-          const result = e.results[i]
-          if (result.isFinal) {
-            const alternatives = Array.from(
-              { length: result.length }, (_, j) => result[j].transcript,
-            )
-            // 確認画面へはすぐ進めるが、セッション自体は onend まで
-            // 後始末中として残し、次の開始はキューで待たせる
-            settle(() => {
-              if (queuedStartRef.current &&
-                  mountedRef.current && generation === generationRef.current) {
-                queuedStartRef.current = false
-                start(0, generation)
-              }
-            })
-            listeningRef.current = false
-            setListening(false)
-            setInterim('')
-            onFinalRef.current(alternatives)
-            return
-          }
-          interimText += result[0].transcript
-        }
-        setInterim(interimText)
-        if (interimText) {
-          armWatchdog(VOICE_SILENCE_TIMEOUT_MS,
-            '聞き取れませんでした。もう一度マイクボタンを押して話してください。')
-        }
-      }
-      recognition.onerror = (e) => {
-        if (!isCurrent()) return
-        const retryable =
-          e.error === 'aborted' || e.error === 'network' ||
-          e.error === 'audio-capture'
-        fail(VOICE_ERRORS[e.error] ?? '聞き取りに失敗しました。もう一度お試しください。', retryable)
-      }
-      recognition.onend = () => {
-        if (!isCurrent()) return
-        // 結果もエラーもなく終わった場合は無言で戻さず理由を出す。
-        // 開始前（onstart 前）に終わった場合は競合の可能性が高いので再試行する。
-        fail(session.started
-          ? '聞き取れませんでした。もう一度マイクボタンを押して話してください。'
-          : 'マイクが反応しませんでした。もう一度マイクボタンを押してください。',
-          !session.started)
-      }
-      armWatchdog(VOICE_START_TIMEOUT_MS,
-        'マイクが反応しませんでした。もう一度マイクボタンを押してください。', true)
+      recognition.onstart = null
+      recognition.onresult = null
+      recognition.onerror = null
+      recognition.onend = proceed
+      endWaitRef.current = setTimeout(proceed, VOICE_END_WAIT_MS)
       try {
-        recognition.start()
+        if (session.started) recognition.stop()
+        else recognition.abort()
       } catch {
-        fail('聞き取りを開始できませんでした。少し待って、もう一度マイクボタンを押してください。', true)
+        proceed()
       }
     }
 
-    // 前回セッションの実際の終了から十分空いていなければ待ってから開始する
-    const wait = Math.max(
-      0, VOICE_RESTART_DELAY_MS - (Date.now() - lastRecognitionEndedAt))
-    if (wait > 0) {
-      setInterim('マイクを準備しています…')
-      pendingStartRef.current = setTimeout(launch, wait)
-    } else {
-      launch()
+    // 失敗時はエラー種別付きで理由を表示し、待機（マイクボタン）に戻す。
+    // 自動再試行はタイマー経由の start になるため行わない。
+    const fail = (message: string, code: string) => {
+      if (session.settling || session.finished) return
+      settle(() => {
+        setListening(false)
+        setInterim('')
+        setError(`${message}（エラー: ${code}）`)
+      })
+    }
+    const armWatchdog = (ms: number, message: string, code: string) => {
+      clearWatchdog()
+      watchdogRef.current = setTimeout(() => fail(message, code), ms)
+    }
+
+    recognition.onstart = () => {
+      if (!isCurrent()) return
+      session.started = true
+      setInterim('')
+      armWatchdog(VOICE_SILENCE_TIMEOUT_MS,
+        '聞き取れませんでした。もう一度マイクボタンを押して話してください。', 'silence-timeout')
+    }
+    recognition.onresult = (e) => {
+      if (!isCurrent()) return
+      let interimText = ''
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const result = e.results[i]
+        if (result.isFinal) {
+          const alternatives = Array.from(
+            { length: result.length }, (_, j) => result[j].transcript,
+          )
+          settle(() => { /* 次の開始はボタン押下を待つ */ })
+          setListening(false)
+          setInterim('')
+          onFinalRef.current(alternatives)
+          return
+        }
+        interimText += result[0].transcript
+      }
+      setInterim(interimText)
+      if (interimText) {
+        armWatchdog(VOICE_SILENCE_TIMEOUT_MS,
+          '聞き取れませんでした。もう一度マイクボタンを押して話してください。', 'silence-timeout')
+      }
+    }
+    recognition.onerror = (e) => {
+      if (!isCurrent()) return
+      fail(
+        VOICE_ERRORS[e.error] ?? '聞き取りに失敗しました。もう一度マイクボタンを押してください。',
+        e.error || 'unknown',
+      )
+    }
+    recognition.onend = () => {
+      if (!isCurrent()) return
+      // 結果もエラーもなく終わった場合は無言で戻さず理由と種別を出す
+      fail(session.started
+        ? '聞き取れませんでした。もう一度マイクボタンを押して話してください。'
+        : 'マイクが反応しませんでした。もう一度マイクボタンを押してください。',
+        session.started ? 'ended' : 'ended-before-start')
+    }
+    armWatchdog(VOICE_START_TIMEOUT_MS,
+      'マイクが反応しませんでした。もう一度マイクボタンを押してください。', 'start-timeout')
+    try {
+      recognition.start()
+    } catch (err) {
+      fail('聞き取りを開始できませんでした。もう一度マイクボタンを押してください。',
+        err instanceof Error && err.name ? err.name : 'start-exception')
     }
   }
 
   return {
     listening, interim, error,
-    start: () => start(0),
+    start,
     stop,
     clearError: () => setError(''),
   }
@@ -1660,6 +1595,7 @@ function VoiceStockSheet({ state, update, onClose }: {
         {' '}音声入力は在庫にあるフレーバーだけが対象です。
         数値は容器込みの重さではなく、残量そのものです。
       </p>
+      <VoiceVersionNote />
       {error && <p className="warn">{error}</p>}
 
       {phase === 'ready' && (
@@ -1929,6 +1865,7 @@ function VoiceRecordSheet({ flavors, usageStats, mode, existingCount, onApply, o
           : '「ファーヘル ミント 7.5グラム、アフザル アールグレイ 5グラム」のように、フレーバー名と使った量を続けて話してください。'}
         {' '}音声入力は在庫にあるフレーバーだけが対象です。
       </p>
+      <VoiceVersionNote />
       {error && <p className="warn">{error}</p>}
 
       {phase === 'ready' && (
@@ -5139,13 +5076,7 @@ function SettingsTab({ state, update, userId, demoMode }: {
 function AppVersionInfo() {
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
-  const builtAt = new Date(__BUILD_TIME__)
-  const label = Number.isNaN(builtAt.getTime())
-    ? __BUILD_TIME__
-    : builtAt.toLocaleString('ja-JP', {
-      year: 'numeric', month: '2-digit', day: '2-digit',
-      hour: '2-digit', minute: '2-digit',
-    })
+  const label = buildVersionLabel()
 
   const checkUpdate = async () => {
     setBusy(true)
