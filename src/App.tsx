@@ -8,7 +8,9 @@ import { brandAbbr, brandColor, loadCatalog, type CatalogEntry } from './catalog
 import { BOWL_MAKERS, bowlLabel } from './bowls'
 import { HEAT_CATEGORIES } from './heat'
 import { brandSearchRank, flavorSearchRank, matchesFlavorQuery, normalizeSearch } from './search'
-import { isClearWinner, matchVoiceStock, parseVoiceText } from './voice'
+import {
+  isClearWinner, matchVoiceStock, parseVoiceRecordText, parseVoiceText, type VoiceCandidate,
+} from './voice'
 import {
   BULK_AI_PROMPT, matchCatalog, parseBulkText, repairFlavorNames, summarizeFlavorNameRepairs,
 } from './bulkImport'
@@ -805,10 +807,7 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
       <div className="bulk-row">
         {speechSupported() && state.flavors.length > 0 && (
           <button className="bulk-link voice-link" onClick={() => setShowVoice(true)}>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="9" y="3" width="6" height="11" rx="3" />
-              <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" />
-            </svg>
+            <MicIcon />
             音声で残量調整
           </button>
         )}
@@ -970,6 +969,15 @@ const VOICE_ERRORS: Record<string, string> = {
   'no-speech': '聞き取れませんでした。もう少し近くで、はっきり話してみてください。',
   'audio-capture': 'マイクが使えませんでした。他のアプリがマイクを使っていないか確認してください。',
   network: '音声認識の通信に失敗しました。通信を確認して、もう一度お試しください。',
+}
+
+function MicIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="9" y="3" width="6" height="11" rx="3" />
+      <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" />
+    </svg>
+  )
 }
 
 type VoicePhase = 'ready' | 'listening' | 'confirm' | 'done'
@@ -1168,10 +1176,7 @@ function VoiceStockSheet({ state, update, onClose }: {
       {phase === 'ready' && (
         <div className="voice-center">
           <button className="voice-mic-btn" onClick={startListening} aria-label="聞き取り開始">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="9" y="3" width="6" height="11" rx="3" />
-              <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" />
-            </svg>
+            <MicIcon />
           </button>
           <p className="muted">タップして話す</p>
         </div>
@@ -1180,10 +1185,7 @@ function VoiceStockSheet({ state, update, onClose }: {
       {phase === 'listening' && (
         <div className="voice-center">
           <button className="voice-mic-btn listening" onClick={stopListening} aria-label="聞き取りを止める">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="9" y="3" width="6" height="11" rx="3" />
-              <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" />
-            </svg>
+            <MicIcon />
           </button>
           <p className="voice-interim">{interim || '聞き取っています…'}</p>
           <button className="ghost-btn" onClick={stopListening}>止める</button>
@@ -1303,6 +1305,334 @@ function VoiceStockSheet({ state, update, onClose }: {
             <button className="ghost-btn grow" onClick={onClose}>閉じる</button>
           </div>
         </div>
+      )}
+    </Sheet>
+  )
+}
+
+// ---- 音声入力でミックス記録 ----
+// 「ファーヘル ミント 7.5グラム、アフザル アールグレイ 5グラム」と喋ると、
+// 行ごとに解析して確認画面を出し、確認してから記録シートの行に反映する。
+// 数値の意味は記録シートの入力モードに従う
+// （使った量で入力＝使ったg／残りから計算＝吸った後の残り、風袋込み可）。
+
+interface VoiceRecordRow {
+  key: number
+  query: string
+  amountText: string
+  candidates: VoiceCandidate[]
+  selectedId: string | null
+  excluded: boolean
+}
+
+function VoiceRecordSheet({ flavors, mode, existingCount, onApply, onClose }: {
+  flavors: Flavor[]
+  mode: RecordInputMode
+  existingCount: number
+  onApply: (rows: { flavorId: string; amount: number }[], replace: boolean) => void
+  onClose: () => void
+}) {
+  const remainingMode = mode === 'remaining'
+  const [phase, setPhase] = useState<'ready' | 'listening' | 'confirm'>('ready')
+  const [text, setText] = useState('')
+  const [interim, setInterim] = useState('')
+  const [error, setError] = useState('')
+  const [rows, setRows] = useState<VoiceRecordRow[]>([])
+  const [replace, setReplace] = useState(false)
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null)
+  const gotFinalRef = useRef(false)
+  const flavorsRef = useRef(flavors)
+  flavorsRef.current = flavors
+
+  // 聞き取り結果（候補が複数返る場合は在庫に当たるものを優先）を解析して確認画面へ
+  const handleTranscript = (alternatives: string[]) => {
+    let best = alternatives[0] ?? ''
+    let bestScore = -1
+    for (const alt of alternatives) {
+      const entries = parseVoiceRecordText(alt, flavorsRef.current)
+      const score = entries.reduce((s, e) =>
+        s + (e.candidates.length > 0 ? 2 : 0) + (e.amount != null ? 1 : 0) +
+        (isClearWinner(e.candidates) ? 1 : 0), 0)
+      if (score > bestScore) { bestScore = score; best = alt }
+    }
+    applyText(best)
+  }
+
+  const applyText = (value: string) => {
+    const entries = parseVoiceRecordText(value, flavorsRef.current)
+    setText(value)
+    setRows(entries.map((e, i) => ({
+      key: i,
+      query: e.query,
+      amountText: e.amount != null ? String(e.amount) : '',
+      candidates: e.candidates,
+      selectedId: isClearWinner(e.candidates) ? e.candidates[0].flavor.id : null,
+      excluded: e.candidates.length === 0,
+    })))
+    setError('')
+    setPhase('confirm')
+  }
+
+  const startListening = () => {
+    const recognition = createRecognition()
+    if (!recognition) {
+      setError('このブラウザでは音声入力が使えません。SafariやChromeで開いてみてください。')
+      return
+    }
+    recognitionRef.current?.abort()
+    recognitionRef.current = recognition
+    gotFinalRef.current = false
+    recognition.lang = 'ja-JP'
+    recognition.interimResults = true
+    recognition.maxAlternatives = 3
+    recognition.continuous = false
+    recognition.onresult = (e) => {
+      let interimText = ''
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const result = e.results[i]
+        if (result.isFinal) {
+          gotFinalRef.current = true
+          const alternatives = Array.from(
+            { length: result.length }, (_, j) => result[j].transcript,
+          )
+          handleTranscript(alternatives)
+        } else {
+          interimText += result[0].transcript
+        }
+      }
+      setInterim(interimText)
+    }
+    recognition.onerror = (e) => {
+      if (e.error === 'aborted') return
+      setError(VOICE_ERRORS[e.error] ?? '聞き取りに失敗しました。もう一度お試しください。')
+      setPhase((prev) => (prev === 'listening' ? 'ready' : prev))
+    }
+    recognition.onend = () => {
+      setInterim('')
+      setPhase((prev) => (prev === 'listening' && !gotFinalRef.current ? 'ready' : prev))
+    }
+    setError('')
+    setInterim('')
+    setPhase('listening')
+    try {
+      recognition.start()
+    } catch {
+      setError('聞き取りを開始できませんでした。もう一度ボタンを押してください。')
+      setPhase('ready')
+    }
+  }
+
+  const stopListening = () => {
+    recognitionRef.current?.stop()
+    setPhase('ready')
+  }
+
+  // 開いたらすぐ聞き取り開始（許可ダイアログが出たら許可してもらう）
+  useEffect(() => {
+    startListening()
+    return () => recognitionRef.current?.abort()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const patchRow = (key: number, patch: Partial<VoiceRecordRow>) =>
+    setRows(rows.map((r) => (r.key === key ? { ...r, ...patch } : r)))
+
+  const rowAmount = (r: VoiceRecordRow) =>
+    r.amountText.trim() === '' ? null : Number(r.amountText)
+  const rowValid = (r: VoiceRecordRow) => {
+    const amount = rowAmount(r)
+    return Boolean(r.selectedId) && amount != null && Number.isFinite(amount) &&
+      amount <= 1000 && (remainingMode ? amount >= 0 : amount > 0)
+  }
+  const included = rows.filter((r) => !r.excluded)
+  const canApply = included.length > 0 && included.every(rowValid)
+  const hasDuplicate = new Set(included.map((r) => r.selectedId)).size < included.length
+
+  const apply = () => {
+    if (!canApply) return
+    onApply(
+      included.map((r) => ({ flavorId: r.selectedId!, amount: round1(rowAmount(r)!) })),
+      replace,
+    )
+  }
+
+  return (
+    <Sheet title="音声で記録入力" onClose={onClose}>
+      <p className="muted voice-guide">
+        {remainingMode
+          ? '「ファーヘル ミント 32.5グラム、アフザル アールグレイ 35グラム」のように、フレーバー名と吸った後の残りを続けて話してください。風袋登録済みなら容器込みの値でOKです。'
+          : '「ファーヘル ミント 7.5グラム、アフザル アールグレイ 5グラム」のように、フレーバー名と使った量を続けて話してください。'}
+      </p>
+      {error && <p className="warn">{error}</p>}
+
+      {phase === 'ready' && (
+        <div className="voice-center">
+          <button className="voice-mic-btn" onClick={startListening} aria-label="聞き取り開始">
+            <MicIcon />
+          </button>
+          <p className="muted">タップして話す</p>
+        </div>
+      )}
+
+      {phase === 'listening' && (
+        <div className="voice-center">
+          <button className="voice-mic-btn listening" onClick={stopListening} aria-label="聞き取りを止める">
+            <MicIcon />
+          </button>
+          <p className="voice-interim">{interim || '聞き取っています…'}</p>
+          <button className="ghost-btn" onClick={stopListening}>止める</button>
+        </div>
+      )}
+
+      {phase === 'confirm' && (
+        <>
+          <label className="field-label">聞き取った内容（直せます）</label>
+          <div className="row-gap">
+            <input
+              className="text-input grow" value={text}
+              onChange={(e) => setText(e.target.value)}
+              placeholder={remainingMode
+                ? '例: ファーヘル ミント 32.5グラム、アフザル アールグレイ 35グラム'
+                : '例: ファーヘル ミント 7.5グラム、アフザル アールグレイ 5グラム'}
+            />
+            <button className="secondary-btn" onClick={() => applyText(text)}>解析し直す</button>
+          </div>
+
+          {rows.length === 0 && (
+            <p className="warn">フレーバーが読み取れませんでした。もう一度話してみてください。</p>
+          )}
+
+          {rows.map((row) => {
+            const selected = row.candidates.find((c) => c.flavor.id === row.selectedId)?.flavor ?? null
+            const amount = rowAmount(row)
+            const target = selected ? defaultOpenedContainer(selected) : undefined
+            const tare = target?.tareGrams
+            const remainingAfter = amount != null && Number.isFinite(amount)
+              ? round1(amount - (tare ?? 0)) : null
+            const used = target && remainingAfter != null
+              ? round1(target.remaining - remainingAfter) : null
+            return (
+              <div key={row.key} className={`voice-record-row${row.excluded ? ' excluded' : ''}`}>
+                <div className="voice-record-head">
+                  <span className="grow">
+                    {selected
+                      ? <><strong>{selected.name}</strong> <small className="muted">{selected.brand}</small></>
+                      : <strong>「{row.query || '（聞き取れず）'}」</strong>}
+                  </span>
+                  <button
+                    className="ghost-btn voice-record-exclude"
+                    onClick={() => patchRow(row.key, { excluded: !row.excluded })}
+                  >
+                    {row.excluded ? '戻す' : '外す'}
+                  </button>
+                </div>
+
+                {!row.excluded && row.candidates.length === 0 && (
+                  <p className="warn voice-record-note">
+                    在庫に合うフレーバーが見つかりませんでした。この行は反映されません。
+                  </p>
+                )}
+                {!row.excluded && row.candidates.length > 1 && (
+                  <>
+                    {!selected && <p className="muted voice-record-note">候補が複数あります。どれか選んでください。</p>}
+                    <div className="chip-row voice-record-candidates">
+                      {row.candidates.map(({ flavor }) => (
+                        <button
+                          key={flavor.id} type="button"
+                          className={row.selectedId === flavor.id ? 'chip on' : 'chip'}
+                          onClick={() => patchRow(row.key, { selectedId: flavor.id })}
+                        >
+                          {flavor.brand} {flavor.name}（残り{fmtNum(openedRemaining(flavor))}g）
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+
+                {!row.excluded && (
+                  <div className="voice-record-amount">
+                    <label className="field-label voice-record-amount-label">
+                      {remainingMode
+                        ? (tare != null ? '吸った後の量った値（容器込み）' : '吸った後の残り')
+                        : '使った量'}
+                    </label>
+                    <input
+                      className="text-input grams-input" inputMode="decimal" placeholder="例: 7.5"
+                      aria-label={remainingMode ? '吸った後の残り（g）' : '使った量（g）'}
+                      value={row.amountText}
+                      onChange={(e) => patchRow(row.key, { amountText: e.target.value })}
+                      onFocus={(e) => e.target.select()}
+                    />
+                    <span>g</span>
+                  </div>
+                )}
+                {!row.excluded && selected && amount == null && (
+                  <p className="warn voice-record-note">数値が聞き取れませんでした。入力してください。</p>
+                )}
+                {!row.excluded && selected && remainingMode && (
+                  !target ? (
+                    <p className="warn voice-record-note">
+                      開封中の容器がありません。反映後に「使った量で入力」へ切り替えるか、未開封を開けてください。
+                    </p>
+                  ) : remainingAfter != null && remainingAfter < 0 ? (
+                    <p className="warn voice-record-note">
+                      量った値が風袋 {fmtNum(tare ?? 0)}g より小さいため、残りがマイナスになってしまいます。値を確認してください。
+                    </p>
+                  ) : used != null && used < 0 ? (
+                    <p className="warn voice-record-note">
+                      残り {fmtNum(remainingAfter!)}g が現在の残量 {fmtNum(target.remaining)}g
+                      より多いため、このままでは保存できません。値を確認してください。
+                    </p>
+                  ) : used != null ? (
+                    <p className="tare-preview">
+                      {tare != null
+                        ? `量った値 ${fmtNum(amount!)}g − 風袋 ${fmtNum(tare)}g ＝ 残り ${fmtNum(remainingAfter!)}g → 使った量 ${fmtNum(used)}g`
+                        : `残り ${fmtNum(remainingAfter!)}g → 使った量 ${fmtNum(used)}g`}
+                    </p>
+                  ) : null
+                )}
+                {!row.excluded && selected && !remainingMode && amount != null &&
+                  Number.isFinite(amount) && amount > openedRemaining(selected) && (
+                  <p className="muted voice-record-note">
+                    現在の残量 {fmtNum(openedRemaining(selected))}g より多い量です。保存時に確認が出ます。
+                  </p>
+                )}
+              </div>
+            )
+          })}
+
+          {existingCount > 0 && (
+            <>
+              <label className="field-label">今入っている{existingCount}行はどうしますか</label>
+              <div className="seg">
+                <button type="button" className={!replace ? 'on' : ''}
+                  onClick={() => setReplace(false)}>追加する</button>
+                <button type="button" className={replace ? 'on' : ''}
+                  onClick={() => setReplace(true)}>置き換える</button>
+              </div>
+              <p className="muted voice-record-note">
+                {replace
+                  ? '今の行を消して、音声の内容に入れ替えます。'
+                  : remainingMode
+                    ? '今の行に足します。同じフレーバーがある場合は残りの値を上書きします。'
+                    : '今の行に足します。同じフレーバーがある場合は使った量を合算します。'}
+              </p>
+            </>
+          )}
+          {hasDuplicate && (
+            <p className="muted voice-record-note">
+              同じフレーバーが複数あるため、{remainingMode ? '最後の値を使って1行にまとめます。' : '使った量を合算して1行にまとめます。'}
+            </p>
+          )}
+
+          <button className="primary-btn" onClick={apply} disabled={!canApply}>
+            この内容を記録に入れる
+          </button>
+          <div className="row-gap">
+            <button className="secondary-btn grow" onClick={startListening}>もう一度話す</button>
+            <button className="ghost-btn grow" onClick={onClose}>閉じる</button>
+          </div>
+        </>
       )}
     </Sheet>
   )
@@ -3245,6 +3575,7 @@ function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
   const [hagal, setHagal] = useState(template?.hagal ?? '')
   const [shortageChoice, setShortageChoice] = useState<'open' | 'change' | 'noduct' | null>(null)
   const [showPicker, setShowPicker] = useState(false)
+  const [showVoice, setShowVoice] = useState(false)
   // ハガル/ヒートは「詳細」として折りたたむ。値が入っている編集・再記録では開いておく。
   const [showDetail, setShowDetail] = useState(Boolean(template?.heat || template?.hagal))
   // 入力モード。編集・「もう一度作る」は従来の「使った量で入力」のまま。
@@ -3482,9 +3813,66 @@ function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
           </div>
         )
       })}
-      <button className="secondary-btn add-flavor-btn" onClick={() => setShowPicker(true)}>
-        ＋ フレーバーを追加
-      </button>
+      <div className="add-flavor-row">
+        <button className="secondary-btn add-flavor-btn" onClick={() => setShowPicker(true)}>
+          ＋ フレーバーを追加
+        </button>
+        {speechSupported() && (
+          <button className="secondary-btn voice-record-btn" onClick={() => setShowVoice(true)}>
+            <MicIcon /> 音声で入力
+          </button>
+        )}
+      </div>
+      {showVoice && (
+        <VoiceRecordSheet
+          flavors={state.flavors}
+          mode={inputMode}
+          existingCount={items.length}
+          onClose={() => setShowVoice(false)}
+          onApply={(voiceRows, replace) => {
+            // 同じフレーバーが複数ある場合は1行にまとめる
+            // （使った量は合算、残りは最後の値）
+            const merged = new Map<string, number>()
+            for (const r of voiceRows) {
+              merged.set(r.flavorId, remainingMode
+                ? r.amount
+                : round1((merged.get(r.flavorId) ?? 0) + r.amount))
+            }
+            const newItems: DraftItem[] = [...merged.entries()].map(([flavorId, amount]) => {
+              const f = state.flavors.find((x) => x.id === flavorId)
+              return remainingMode
+                ? {
+                    flavorId, grams: 0,
+                    containerId: defaultOpenedContainer(f)?.id,
+                    remainingText: String(amount),
+                  }
+                : {
+                    flavorId, grams: amount,
+                    containerId: defaultOpenedContainer(f)?.id,
+                    remainingText: '',
+                  }
+            })
+            if (replace || items.length === 0) {
+              setItems(newItems)
+            } else {
+              const next = [...items]
+              for (const ni of newItems) {
+                const idx = next.findIndex((x) => x.flavorId === ni.flavorId)
+                if (idx < 0) {
+                  next.push(ni)
+                } else if (remainingMode) {
+                  next[idx] = { ...next[idx], containerId: ni.containerId, remainingText: ni.remainingText }
+                } else {
+                  next[idx] = { ...next[idx], grams: round1(next[idx].grams + ni.grams) }
+                }
+              }
+              setItems(next)
+            }
+            setShortageChoice(null)
+            setShowVoice(false)
+          }}
+        />
+      )}
       {showPicker && (
         <FlavorPickerSheet
           flavors={state.flavors}

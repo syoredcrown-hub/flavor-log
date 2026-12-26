@@ -911,3 +911,21 @@ div.bulk-legend-note { margin-left: 0; }
   background: var(--accent); color: #fff;
 }
 .voice-done-label { font-size: 18px; font-weight: 800; line-height: 1.6; }
+
+/* 音声入力でミックス記録 */
+.add-flavor-row { display: flex; gap: 10px; margin: 12px 0 4px; }
+.add-flavor-row .add-flavor-btn { flex: 1; width: auto; margin: 0; }
+.voice-record-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 14px 18px; font-size: 16px; white-space: nowrap;
+}
+.voice-record-btn svg { width: 19px; height: 19px; }
+.voice-record-row { padding: 10px 0 12px; border-bottom: 1px solid var(--line); }
+.voice-record-row.excluded { opacity: 0.5; }
+.voice-record-head { display: flex; align-items: center; gap: 6px; }
+.voice-record-exclude { padding: 6px 8px; white-space: nowrap; }
+.voice-record-note { margin: 8px 2px 0; line-height: 1.55; }
+.voice-record-candidates { margin: 8px 0 0; }
+.voice-record-amount { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.voice-record-amount-label { margin: 0; font-size: 14px; }
+.voice-record-amount .grams-input { width: 110px; }

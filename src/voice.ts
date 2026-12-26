@@ -208,3 +208,106 @@ export function isClearWinner(candidates: VoiceCandidate[]): boolean {
   if (candidates.length === 1) return true
   return candidates[0].rank < candidates[1].rank
 }
+
+// ---- 記録入力（複数フレーバー）の解析 ----
+// 「ファーヘル ミント 7.5グラム、アフザル アールグレイ 5グラム」のように
+// フレーバー名＋数値を繰り返し喋った聞き取り結果を、行ごとに分ける。
+
+export interface VoiceRecordEntry {
+  // 数値を取り除いた検索語
+  query: string
+  // 聞き取れた数値（g）。モードにより「使った量」か「吸った後の残り」。
+  // 見つからなければ null（確認画面で入力してもらう）
+  amount: number | null
+  candidates: VoiceCandidate[]
+}
+
+interface AmountSpan {
+  start: number
+  end: number
+  value: number
+}
+
+// テキスト中の「数値＋単位（グラム/g）」をすべて探す。
+// 数字表記（7.5グラム）と、かな・漢数字表記（ななてんごグラム）の両方。
+function findAmountSpans(text: string): AmountSpan[] {
+  const spans: AmountSpan[] = []
+  for (const m of text.matchAll(/(\d+(?:\.\d+)?)\s*(?:グラム|ぐらむ|g)/gi)) {
+    spans.push({ start: m.index!, end: m.index! + m[0].length, value: Number(m[1]) })
+  }
+  // かな・漢数字＋グラム。数字表記で拾った範囲と重なるものは除く
+  for (const m of text.matchAll(/グラム|ぐらむ/g)) {
+    const gramStart = m.index!
+    if (spans.some((s) => gramStart >= s.start && gramStart < s.end)) continue
+    // 直前の区切り（、や前の数値の終わり）からグラムの手前までが対象
+    const boundary = Math.max(
+      text.lastIndexOf('、', gramStart - 1),
+      text.lastIndexOf('。', gramStart - 1),
+      ...spans.filter((s) => s.end <= gramStart).map((s) => s.end - 1),
+      -1,
+    )
+    const bodyStart = boundary + 1
+    const body = text.slice(bodyStart, gramStart).trimEnd()
+    // フレーバー名の末尾を数の一部と誤読しないよう、読める最長の末尾を探す
+    // （例: ミントななてんご → ななてんご）
+    for (let start = 0; start < body.length; start++) {
+      const candidate = body.slice(start)
+      const value = parseJapaneseNumber(candidate)
+      // 「ご」のような1文字の数は、空白で区切られているときだけ数として読む
+      // （「いちごグラム」の末尾の「ご」を5gと誤読しないため）
+      const separated = start === 0 || /\s/.test(body[start - 1])
+      if (value != null && (candidate.length >= 2 || separated)) {
+        spans.push({
+          start: bodyStart + start,
+          end: gramStart + m[0].length,
+          value,
+        })
+        break
+      }
+    }
+  }
+  return spans.sort((a, b) => a.start - b.start)
+}
+
+// 区切りや接続詞（「、」「次に」「と」等）を取り除いて検索語にする。
+function cleanSegmentQuery(text: string): string {
+  let q = cleanQuery(text, null)
+  q = q
+    .replace(/^(次に|それから|そして|あとは|あと|と|、)+/, '')
+    .replace(/(次に|それから|そして|あとは|あと|と)+$/, '')
+    .trim()
+  return q
+}
+
+// 聞き取りテキストをフレーバー行ごとに分けて解析する。
+// 数値＋単位の繰り返しを区切りにし、数値の無い末尾（「…、アールグレイ」）は
+// amount: null の行として残す。単位が1つも無い場合は従来の単体解析に落とす
+// （「ミント 7.5、アールグレイ 5」のような区切りありの単位なしにも対応）。
+export function parseVoiceRecordText(raw: string, flavors: Flavor[]): VoiceRecordEntry[] {
+  const text = raw.normalize('NFKC').trim()
+    .replace(/(\d)\s*点\s*(\d)/g, '$1.$2')
+  const spans = findAmountSpans(text)
+
+  const entries: { query: string; amount: number | null }[] = []
+  if (spans.length > 0) {
+    let prevEnd = 0
+    for (const span of spans) {
+      const before = text.slice(prevEnd, span.start)
+      entries.push({ query: cleanSegmentQuery(before), amount: round1(span.value) })
+      prevEnd = span.end
+    }
+    const tail = cleanSegmentQuery(text.slice(prevEnd))
+    if (tail) entries.push({ query: tail, amount: null })
+  } else {
+    // 単位なし: 「、」等の区切りがあれば区切って単体解析、無ければ全体を1行に
+    const parts = text.split(/[、,，\n。]+/).map((p) => p.trim()).filter(Boolean)
+    for (const part of parts.length > 0 ? parts : [text]) {
+      const p = parseVoiceText(part)
+      entries.push({ query: cleanSegmentQuery(p.query), amount: p.amount })
+    }
+  }
+
+  return entries
+    .filter((e) => e.query || e.amount != null)
+    .map((e) => ({ ...e, candidates: matchVoiceStock(e.query, flavors) }))
+}
