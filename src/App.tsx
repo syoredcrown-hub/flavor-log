@@ -759,6 +759,7 @@ export default function App() {
         {detail ? (
           <FlavorDetail
             flavor={detail} state={state} update={update}
+            canSendStats={Boolean(userId) && !demoMode}
             onBack={() => setDetailId(null)}
           />
         ) : tab === 'stock' ? (
@@ -3163,14 +3164,20 @@ function unmarkFinishWhenEmpty(update: Update, flavor: Flavor) {
   }), '使い切り予定を解除しました', true)
 }
 
-function FlavorDetail({ flavor, state, update, onBack }: {
-  flavor: Flavor; state: AppState; update: Update; onBack: () => void
+function FlavorDetail({ flavor, state, update, canSendStats, onBack }: {
+  flavor: Flavor; state: AppState; update: Update; canSendStats: boolean; onBack: () => void
 }) {
   const [menu, setMenu] = useState(false)
   const [modal, setModal] = useState<'remaining' | 'open' | 'add' | 'edit' | null>(null)
+  const [editingSession, setEditingSession] = useState<Session | null>(null)
   const remaining = openedRemaining(flavor)
   const summary = unopenedSummary(flavor)
   const history = state.history.filter((h) => h.flavorId === flavor.id).slice(-8).reverse()
+  // このフレーバーを使った記録（新しい順に最大5件）
+  const recentUses = state.sessions
+    .filter((s) => s.items.some((i) => i.flavorId === flavor.id))
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(0, 5)
 
   const patch = (fn: (f: Flavor) => Flavor, msg?: string, undoable = false) =>
     update((s) => ({ ...s, flavors: s.flavors.map((f) => f.id === flavor.id ? fn(f) : f) }), msg, undoable)
@@ -3262,6 +3269,42 @@ function FlavorDetail({ flavor, state, update, onBack }: {
         </div>
       )}
 
+      <h3>最近の使用</h3>
+      {recentUses.length === 0 ? (
+        <p className="muted">まだ記録がありません</p>
+      ) : (
+        <ul className="usage-list">
+          {recentUses.map((s) => {
+            const used = round1(s.items
+              .filter((i) => i.flavorId === flavor.id)
+              .reduce((sum, i) => sum + i.grams, 0))
+            const others = s.items.filter((i) => i.flavorId !== flavor.id)
+            return (
+              <li key={s.id}>
+                <button
+                  className="usage-row"
+                  onClick={() => setEditingSession(s)}
+                  aria-label={`${new Date(s.createdAt).toLocaleDateString('ja-JP', { month: 'numeric', day: 'numeric' })}の記録を編集`}
+                >
+                  <span className="usage-head">
+                    <span className="muted">
+                      {new Date(s.createdAt).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                    </span>
+                    <span className="usage-grams">{fmtNum(used)}g</span>
+                    {s.rating > 0 && <span className="usage-stars">★{s.rating}</span>}
+                  </span>
+                  <span className="muted">
+                    {others.length
+                      ? `＋ ${others.map((i) => `${i.name} ${fmtNum(i.grams)}g`).join(' / ')}`
+                      : '単体'}
+                  </span>
+                </button>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+
       {history.length > 0 && (
         <>
           <h3>変更履歴</h3>
@@ -3330,6 +3373,22 @@ function FlavorDetail({ flavor, state, update, onBack }: {
             patch((f) => ({ ...f, ...data, updatedAt: Date.now() }), '保存しました')
             setModal(null)
           }} />
+      )}
+
+      {editingSession && (
+        <SessionForm
+          state={state} update={update}
+          template={editingSession}
+          isEdit
+          onClose={() => setEditingSession(null)}
+          onSave={(draft, deduct, adjustments) => {
+            applySessionSave(update, draft, editingSession, deduct, adjustments)
+            if (canSendStats && state.settings.statsOptIn) {
+              void insertStatsEvents(draft).catch(() => { /* 集計送信の失敗は無視 */ })
+            }
+            setEditingSession(null)
+          }}
+        />
       )}
     </section>
   )
@@ -3982,6 +4041,70 @@ function defaultOpenedContainer(f: Flavor | undefined) {
 // 小数第1位まで表示し、整数なら小数点を省く（7.5 / 50）
 const fmtNum = (n: number) => String(round1(n))
 
+// 記録の保存（新規・編集共通）。在庫の差し引き・戻しと履歴もここで合わせる。
+// 記録タブとフレーバー詳細の両方から使う。
+function applySessionSave(
+  update: Update, draft: Session, original: Session | null, deduct: boolean,
+  adjustments?: RemainingAdjustment[],
+) {
+  update((s) => {
+    let flavors = s.flavors
+    let history = s.history
+    if (adjustments && adjustments.length > 0) {
+      // 「残りから計算」: 減算ではなく、対象容器の残量を実測値に直接合わせる。
+      // 記録側には使った量（差分）が入っているので、編集・削除時は
+      // 従来通り使った量を戻す仕組みで整合する。
+      for (const adj of adjustments) {
+        flavors = flavors.map((f) => {
+          if (f.id !== adj.flavorId) return f
+          const target = f.containers.find((c) => c.id === adj.containerId && c.opened)
+          if (!target) return f
+          const delta = round1(adj.remainingAfter - target.remaining)
+          if (delta !== 0) {
+            history = [...history, {
+              id: uid(), flavorId: f.id, at: Date.now(), delta, reason: '記録・量り直した',
+            }]
+          }
+          return {
+            ...f, updatedAt: Date.now(),
+            containers: f.containers.map((c) =>
+              c.id === target.id ? { ...c, remaining: adj.remainingAfter } : c),
+          }
+        })
+      }
+    } else {
+      // 編集時は旧差し引きを戻してから新差し引き。
+      // 在庫の正味の増減を履歴にも残す（新規の従来モードは今まで通り履歴なし）。
+      const net = new Map<string, number>()
+      if (original?.deducted) {
+        for (const item of original.items) {
+          flavors = flavors.map((f) => f.id === item.flavorId ? restoreTo(f, item.grams) : f)
+          net.set(item.flavorId, round1((net.get(item.flavorId) ?? 0) + item.grams))
+        }
+      }
+      if (deduct) {
+        for (const item of draft.items) {
+          flavors = flavors.map((f) => f.id === item.flavorId ? deductFrom(f, item.grams) : f)
+          net.set(item.flavorId, round1((net.get(item.flavorId) ?? 0) - item.grams))
+        }
+      }
+      if (original) {
+        for (const [flavorId, delta] of net) {
+          if (delta !== 0) {
+            history = [...history, {
+              id: uid(), flavorId, at: Date.now(), delta, reason: '記録編集で調整',
+            }]
+          }
+        }
+      }
+    }
+    const sessions = original
+      ? s.sessions.map((x) => x.id === original.id ? { ...draft, id: original.id, createdAt: original.createdAt } : x)
+      : [...s.sessions, draft]
+    return { ...s, flavors, sessions, history }
+  }, original ? '記録を更新しました' : '記録しました', true)
+}
+
 function RecordTab({ state, update, sort, setSort, canSendStats }: {
   state: AppState; update: Update; sort: SessionSort; setSort: (s: SessionSort) => void
   canSendStats: boolean
@@ -4013,62 +4136,7 @@ function RecordTab({ state, update, sort, setSort, canSendStats }: {
     draft: Session, original: Session | null, deduct: boolean,
     adjustments?: RemainingAdjustment[],
   ) => {
-    update((s) => {
-      let flavors = s.flavors
-      let history = s.history
-      if (adjustments && adjustments.length > 0) {
-        // 「残りから計算」: 減算ではなく、対象容器の残量を実測値に直接合わせる。
-        // 記録側には使った量（差分）が入っているので、編集・削除時は
-        // 従来通り使った量を戻す仕組みで整合する。
-        for (const adj of adjustments) {
-          flavors = flavors.map((f) => {
-            if (f.id !== adj.flavorId) return f
-            const target = f.containers.find((c) => c.id === adj.containerId && c.opened)
-            if (!target) return f
-            const delta = round1(adj.remainingAfter - target.remaining)
-            if (delta !== 0) {
-              history = [...history, {
-                id: uid(), flavorId: f.id, at: Date.now(), delta, reason: '記録・量り直した',
-              }]
-            }
-            return {
-              ...f, updatedAt: Date.now(),
-              containers: f.containers.map((c) =>
-                c.id === target.id ? { ...c, remaining: adj.remainingAfter } : c),
-            }
-          })
-        }
-      } else {
-        // 編集時は旧差し引きを戻してから新差し引き。
-        // 在庫の正味の増減を履歴にも残す（新規の従来モードは今まで通り履歴なし）。
-        const net = new Map<string, number>()
-        if (original?.deducted) {
-          for (const item of original.items) {
-            flavors = flavors.map((f) => f.id === item.flavorId ? restoreTo(f, item.grams) : f)
-            net.set(item.flavorId, round1((net.get(item.flavorId) ?? 0) + item.grams))
-          }
-        }
-        if (deduct) {
-          for (const item of draft.items) {
-            flavors = flavors.map((f) => f.id === item.flavorId ? deductFrom(f, item.grams) : f)
-            net.set(item.flavorId, round1((net.get(item.flavorId) ?? 0) - item.grams))
-          }
-        }
-        if (original) {
-          for (const [flavorId, delta] of net) {
-            if (delta !== 0) {
-              history = [...history, {
-                id: uid(), flavorId, at: Date.now(), delta, reason: '記録編集で調整',
-              }]
-            }
-          }
-        }
-      }
-      const sessions = original
-        ? s.sessions.map((x) => x.id === original.id ? { ...draft, id: original.id, createdAt: original.createdAt } : x)
-        : [...s.sessions, draft]
-      return { ...s, flavors, sessions, history }
-    }, original ? '記録を更新しました' : '記録しました', true)
+    applySessionSave(update, draft, original, deduct, adjustments)
     // 匿名集計に協力ONのときだけ、フレーバー名・ブランド・使用量・評価を送る。
     // デモモード・未ログイン時は送らない。失敗しても記録自体には影響させない。
     // 編集・削除との整合は取らず、ログとして蓄積する（人気集計の下準備）。
@@ -4711,21 +4779,26 @@ function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
 function ShoppingTab({ state, update, onOpen }: {
   state: AppState; update: Update; onOpen: (id: string) => void
 }) {
+  const [showWant, setShowWant] = useState(false)
+  // 「欲しい」を買ったときの在庫登録フォーム対象
+  const [registering, setRegistering] = useState<PurchasePlan | null>(null)
   const low = state.flavors.filter((f) => isLowStock(f, state.settings.lowStockThreshold))
   const finishers = state.flavors.filter((f) => f.finishWhenEmpty && !f.finished)
   const plannedIds = new Set(state.plans.map((p) => p.flavorId))
 
   const complete = (plan: PurchasePlan) => {
+    // まだ持っていない「欲しい」は、購入済みで在庫登録フォームへ進む
+    if (!plan.flavorId) {
+      setRegistering(plan)
+      return
+    }
     update((s) => {
-      let flavors = s.flavors
-      if (plan.flavorId) {
-        flavors = flavors.map((f) => f.id === plan.flavorId ? {
-          ...f, updatedAt: Date.now(),
-          containers: [...f.containers, ...Array.from({ length: plan.quantity }, () => ({
-            id: uid(), gramsEach: plan.gramsEach, remaining: plan.gramsEach, opened: false,
-          }))],
-        } : f)
-      }
+      const flavors = s.flavors.map((f) => f.id === plan.flavorId ? {
+        ...f, updatedAt: Date.now(),
+        containers: [...f.containers, ...Array.from({ length: plan.quantity }, () => ({
+          id: uid(), gramsEach: plan.gramsEach, remaining: plan.gramsEach, opened: false,
+        }))],
+      } : f)
       return { ...s, flavors, plans: s.plans.filter((p) => p.id !== plan.id) }
     }, '購入済みにして未開封ストックへ反映しました', true)
   }
@@ -4733,10 +4806,13 @@ function ShoppingTab({ state, update, onOpen }: {
   return (
     <section>
       <h3>購入予定</h3>
+      <button className="secondary-btn want-add-btn" onClick={() => setShowWant(true)}>
+        ＋ 欲しいフレーバーを追加
+      </button>
       {state.plans.length === 0 && (
         <EmptyCard
           title="購入予定はありません"
-          text="フレーバーの詳細や下の「残りわずか候補」から、買い足したいものを予定に入れられます。"
+          text="フレーバーの詳細や下の「残りわずか候補」から買い足しを、まだ持っていないものは上のボタンから「欲しい」として入れられます。"
         />
       )}
       <ul className="plan-list">
@@ -4744,6 +4820,7 @@ function ShoppingTab({ state, update, onOpen }: {
           <li key={p.id} className="plan-row">
             <span className="grow">
               <strong>{p.name}</strong> <small className="muted">{p.brand}</small>
+              {!p.flavorId && <span className="want-chip">欲しい</span>}
               <span className="plan-edit">
                 <input type="number" className="small-input" value={p.gramsEach} min={1}
                   onChange={(e) => update((s) => ({
@@ -4836,7 +4913,169 @@ function ShoppingTab({ state, update, onOpen }: {
           </ul>
         </>
       )}
+
+      {showWant && (
+        <WantFlavorSheet state={state} update={update} onClose={() => setShowWant(false)} />
+      )}
+
+      {registering && (
+        <FlavorForm
+          title="在庫に登録"
+          initial={{
+            id: registering.id,
+            brand: registering.brand,
+            name: registering.name,
+            leaf: registering.leaf ?? 'blonde',
+            containers: Array.from({ length: registering.quantity }, () => ({
+              id: uid(), gramsEach: registering.gramsEach,
+              remaining: registering.gramsEach, opened: false,
+            })),
+            sortOrder: 0,
+            createdAt: registering.createdAt,
+            updatedAt: registering.createdAt,
+          }}
+          onClose={() => setRegistering(null)}
+          onSave={(data) => {
+            const planId = registering.id
+            update((s) => {
+              // 登録済みの同名フレーバーがあれば、重複させずそちらへ足す
+              const key = `${normalizeSearch(data.brand)}|${normalizeSearch(data.name)}`
+              const existing = s.flavors.find((f) =>
+                `${normalizeSearch(f.brand)}|${normalizeSearch(f.name)}` === key)
+              const flavors = existing
+                ? s.flavors.map((f) => f.id === existing.id ? {
+                    ...f, updatedAt: Date.now(),
+                    containers: [...f.containers, ...data.containers],
+                  } : f)
+                : [...s.flavors, {
+                    id: uid(), ...data, sortOrder: s.flavors.length,
+                    createdAt: Date.now(), updatedAt: Date.now(),
+                  }]
+              return { ...s, flavors, plans: s.plans.filter((p) => p.id !== planId) }
+            }, '在庫に登録しました', true)
+            setRegistering(null)
+          }}
+        />
+      )}
     </section>
+  )
+}
+
+// まだ持っていない「欲しい」フレーバーをカタログから選んで購入予定に入れるシート。
+// 在庫にあるものを選んだ場合は、従来通り買い足し（flavorId付き）として入れる。
+function WantFlavorSheet({ state, update, onClose }: {
+  state: AppState; update: Update; onClose: () => void
+}) {
+  const [catalog, setCatalog] = useState<CatalogEntry[]>([])
+  const [query, setQuery] = useState('')
+  const [manual, setManual] = useState(false)
+  const [brand, setBrand] = useState('')
+  const [name, setName] = useState('')
+  const [leaf, setLeaf] = useState<Leaf>('blonde')
+
+  useEffect(() => { loadCatalog().then(({ entries }) => setCatalog(entries)) }, [])
+
+  const keyOf = (b: string, n: string) => `${normalizeSearch(b)}|${normalizeSearch(n)}`
+  const ownedByKey = useMemo(() => {
+    const map = new Map<string, Flavor>()
+    for (const f of state.flavors) {
+      if (!f.finished) map.set(keyOf(f.brand, f.name), f)
+    }
+    return map
+  }, [state.flavors])
+  const plannedKeys = useMemo(
+    () => new Set(state.plans.map((p) => keyOf(p.brand, p.name))),
+    [state.plans],
+  )
+
+  const results = useMemo(() => {
+    if (!query.trim()) return []
+    return catalog
+      .map((c) => ({ c, rank: flavorSearchRank(query, c.brand, c.name) }))
+      .filter((x) => x.rank !== Infinity)
+      .sort((a, b) => a.rank - b.rank
+        || a.c.brand.localeCompare(b.c.brand) || a.c.name.localeCompare(b.c.name))
+      .slice(0, 50)
+      .map((x) => x.c)
+  }, [catalog, query])
+
+  const add = (entry: CatalogEntry) => {
+    const owned = ownedByKey.get(keyOf(entry.brand, entry.name))
+    update((s) => ({
+      ...s,
+      plans: [...s.plans, {
+        id: uid(),
+        ...(owned ? { flavorId: owned.id } : {}),
+        brand: entry.brand, name: entry.name, leaf: entry.leaf,
+        gramsEach: entry.sizes[0]?.grams ?? 50, quantity: 1, createdAt: Date.now(),
+      }],
+    }), owned ? '購入予定に入れました' : '欲しいリストに入れました')
+    onClose()
+  }
+
+  return (
+    <Sheet title="欲しいフレーバーを追加" onClose={onClose}>
+      <input
+        className="text-input" placeholder="ブランド・フレーバー名で検索（日本語OK）"
+        value={query} autoComplete="off" autoCorrect="off" spellCheck={false}
+        onChange={(e) => setQuery(e.target.value)}
+      />
+      {!query.trim() && (
+        <p className="muted suggest-note">カタログから選んで、欲しいものとして購入予定に入れられます。内容量と箱数はあとで変えられます。</p>
+      )}
+      {query.trim() && catalog.length === 0 && <p className="muted suggest-note">カタログを読み込み中…</p>}
+      {query.trim() && catalog.length > 0 && results.length === 0 && (
+        <p className="muted suggest-note">候補が見つかりませんでした。下の手入力で追加できます。</p>
+      )}
+      {results.length > 0 && (
+        <ul className="suggest-list want-list">
+          {results.map((c) => {
+            const key = keyOf(c.brand, c.name)
+            const planned = plannedKeys.has(key)
+            const owned = ownedByKey.has(key)
+            return (
+              <li key={`${c.brand}-${c.name}`}>
+                <button type="button" disabled={planned} onClick={() => add(c)}>
+                  <span className="dot" style={{ background: brandColor(c.brand) }} />
+                  {c.name}<small className="muted"> {c.brand}・{leafLabel(c.leaf)}
+                    {c.sizes.length > 0 && `・${c.sizes.map((s) => `${s.grams}g`).join('/')}`}</small>
+                  {planned
+                    ? <span className="want-chip planned">予定済み</span>
+                    : owned && <span className="want-chip owned">在庫あり</span>}
+                </button>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+
+      {!manual ? (
+        <button className="ghost-btn" onClick={() => setManual(true)}>候補にないものは手入力で追加</button>
+      ) : (
+        <>
+          <label className="field-label" htmlFor="want-brand">ブランド</label>
+          <input id="want-brand" className="text-input" placeholder="例: AL FAKHER"
+            value={brand} autoComplete="off" onChange={(e) => setBrand(e.target.value)} />
+          <label className="field-label" htmlFor="want-name">フレーバー</label>
+          <input id="want-name" className="text-input" placeholder="例: Mint"
+            value={name} autoComplete="off" onChange={(e) => setName(e.target.value)} />
+          <label className="field-label">葉の種類</label>
+          <div className="seg leaf-seg">
+            <button className={leaf === 'blonde' ? 'on' : ''} onClick={() => setLeaf('blonde')}>ブロンド</button>
+            <button className={leaf === 'dark' ? 'on' : ''} onClick={() => setLeaf('dark')}>ダーク</button>
+            <button className={leaf === 'cigar' ? 'on' : ''} onClick={() => setLeaf('cigar')}>シガー</button>
+            <button className={leaf === 'nonnicotine' ? 'on' : ''} onClick={() => setLeaf('nonnicotine')}>ノンニコチン</button>
+          </div>
+          <div className="form-actions">
+            <button className="primary-btn" disabled={!brand.trim() || !name.trim()
+              || plannedKeys.has(keyOf(brand, name))}
+              onClick={() => add({ brand: brand.trim(), name: name.trim(), leaf, sizes: [] })}>
+              {plannedKeys.has(keyOf(brand, name)) ? 'すでに予定に入っています' : '欲しいリストに入れる'}
+            </button>
+          </div>
+        </>
+      )}
+    </Sheet>
   )
 }
 

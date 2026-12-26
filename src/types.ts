@@ -60,9 +60,13 @@ export interface Session {
 
 export interface PurchasePlan {
   id: string
+  // 在庫にあるフレーバーの買い足しは flavorId 付き。
+  // まだ持っていない「欲しい」フレーバーは flavorId なしで、買ったら在庫登録する。
   flavorId?: string
   brand: string
   name: string
+  // 「欲しい」の登録時に葉種を引き継ぐための任意項目。旧データには無い。
+  leaf?: Leaf
   gramsEach: number
   quantity: number
   createdAt: number
