@@ -465,6 +465,13 @@ export default function App() {
     localStorage.setItem(LS_KEY, JSON.stringify(d))
   }
 
+  // デモを終了してログイン画面へ戻る。デモデータは端末内のみなので消して問題ない
+  const exitDemo = () => {
+    setDemoMode(false)
+    setState(emptyState())
+    localStorage.removeItem(LS_KEY)
+  }
+
   const submitAuth = async () => {
     if (!supabase || !email.trim() || loginBusy) return
     if (password.length < 6) {
@@ -660,7 +667,11 @@ export default function App() {
     <div className="app">
       <header className="app-head">
         <h1>フレーバーログ</h1>
-        {demoMode && <span className="demo-chip">デモ</span>}
+        {demoMode && (
+          <button className="demo-chip" onClick={exitDemo} title="デモを終了してログインへ">
+            デモ ✕
+          </button>
+        )}
       </header>
 
       <main className="app-main">
@@ -683,7 +694,7 @@ export default function App() {
         ) : tab === 'shopping' ? (
           <ShoppingTab state={state} update={update} onOpen={setDetailId} />
         ) : (
-          <SettingsTab state={state} update={update} userId={userId} demoMode={demoMode} />
+          <SettingsTab state={state} update={update} userId={userId} demoMode={demoMode} onExitDemo={exitDemo} />
         )}
       </main>
 
@@ -5047,8 +5058,9 @@ function BelongingsSheet({ state, update, onClose }: {
   )
 }
 
-function SettingsTab({ state, update, userId, demoMode }: {
+function SettingsTab({ state, update, userId, demoMode, onExitDemo }: {
   state: AppState; update: Update; userId: string | null; demoMode: boolean
+  onExitDemo: () => void
 }) {
   const [showStats, setShowStats] = useState(false)
   const setSetting = (key: 'lowStockThreshold' | 'containerCapacity', value: number) =>
@@ -5107,6 +5119,9 @@ function SettingsTab({ state, update, userId, demoMode }: {
 
       <SettingsGroup id="account" title="アカウント">
         {demoMode && <p className="muted">デモモードです。データはこの端末の中だけに保存されます。</p>}
+        {demoMode && (
+          <button className="primary-btn" onClick={onExitDemo}>デモを終了してログインへ</button>
+        )}
         {userId && supabase && <PasswordSetting />}
         {userId && supabase && (
           <button className="ghost-btn" onClick={async () => {
