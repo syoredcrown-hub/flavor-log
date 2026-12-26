@@ -777,7 +777,12 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
       (!leaf || f.leaf === leaf) &&
       matchesFlavorQuery(query, f.brand, f.name))
     const sorted = [...list]
-    if (sort === 'brand') sorted.sort((a, b) => a.brand.localeCompare(b.brand) || a.name.localeCompare(b.name))
+    if (sort === 'brand') {
+      // 種類（ブロンド→ダーク→シガー→ノンニコチン）で分けてから、ブランド・名前のA-Z順
+      sorted.sort((a, b) =>
+        LEAF_ORDER.indexOf(a.leaf) - LEAF_ORDER.indexOf(b.leaf) ||
+        a.brand.localeCompare(b.brand) || a.name.localeCompare(b.name))
+    }
     if (sort === 'leaf') {
       sorted.sort((a, b) =>
         LEAF_ORDER.indexOf(a.leaf) - LEAF_ORDER.indexOf(b.leaf) ||
