@@ -30,12 +30,52 @@ type SessionSort = 'new' | 'starDesc' | 'starAsc' | 'old'
 
 const LS_KEY = 'flavor-log-state-v1'
 const LS_PREF = 'flavor-log-prefs-v1'
+// ローカルキャッシュ（LS_KEY）がどのアカウントのものかを示す。
+// アカウント切り替え時に別人のキャッシュを表示・保存しないための印。
+const LS_OWNER = 'flavor-log-state-owner-v1'
+// 複数アカウント切り替え用に端末内へ保存するログイン状態。
+// パスワードは保存せず、Supabase のセッション（トークン）だけを持つ。
+const LS_ACCOUNTS = 'flavor-log-accounts-v1'
 
 function loadLocal(): AppState | null {
   try {
     const raw = localStorage.getItem(LS_KEY)
     return raw ? (JSON.parse(raw) as AppState) : null
   } catch { return null }
+}
+
+interface SavedAccount {
+  userId: string
+  email: string
+  accessToken: string
+  refreshToken: string
+  updatedAt: number
+}
+
+// Supabase のセッションから、保存に必要な分だけを取り出す
+interface AuthSessionLike {
+  access_token: string
+  refresh_token: string
+  user: { id: string; email?: string | null }
+}
+
+function loadSavedAccounts(): SavedAccount[] {
+  try {
+    const raw = localStorage.getItem(LS_ACCOUNTS)
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((a): a is SavedAccount => {
+      if (!a || typeof a !== 'object') return false
+      const o = a as Record<string, unknown>
+      return typeof o.userId === 'string' && typeof o.email === 'string'
+        && typeof o.accessToken === 'string' && typeof o.refreshToken === 'string'
+    })
+  } catch { return [] }
+}
+
+function storeSavedAccounts(list: SavedAccount[]) {
+  try { localStorage.setItem(LS_ACCOUNTS, JSON.stringify(list)) } catch { /* 保存できなくても続行 */ }
 }
 
 // 開封中容器から grams を引く（不足分は引けないので呼び出し側で確認）
@@ -366,8 +406,15 @@ export default function App() {
   const [detailId, setDetailId] = useState<string | null>(null)
   const [toast, setToast] = useState<{ msg: string; undo?: () => void } | null>(null)
   const [userId, setUserId] = useState<string | null>(null)
+  const [userEmail, setUserEmail] = useState<string | null>(null)
+  const [savedAccounts, setSavedAccounts] = useState<SavedAccount[]>(loadSavedAccounts)
+  // アカウント切り替え・追加ログイン・ログアウトの最中は画面を覆って
+  // 編集できないようにする（切り替え途中の編集が別アカウントへ混ざらないため）
+  const [accountBusy, setAccountBusy] = useState(false)
   const [authReady, setAuthReady] = useState(!supabaseConfigured)
-  const [demoMode, setDemoMode] = useState(false)
+  const [demoMode, setDemoMode] = useState(
+    () => { try { return localStorage.getItem(LS_OWNER) === 'demo' } catch { return false } },
+  )
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [authMode, setAuthMode] = useState<'login' | 'signup' | 'reset'>('login')
@@ -390,8 +437,18 @@ export default function App() {
   // 保存は1件ずつ直列に送る。送信中に来た新しい状態は最新だけ保持する。
   const savingRef = useRef(false)
   const pendingSaveRef = useRef<{ userId: string; state: AppState; rev: number } | null>(null)
+  // リモートへ未保存の変更があるか。切り替え前に保存し切るために使う
+  const dirtyRef = useRef(false)
   const stateRef = useRef(state)
   stateRef.current = state
+  const userIdRef = useRef<string | null>(null)
+  const userEmailRef = useRef<string | null>(null)
+  const demoModeRef = useRef(demoMode)
+  const savedAccountsRef = useRef(savedAccounts)
+  const accountBusyRef = useRef(false)
+  // 認証状態として最後に処理したユーザー。undefined は起動直後（未処理）
+  const currentUidRef = useRef<string | null | undefined>(undefined)
+  const loadPromiseRef = useRef<{ userId: string; promise: Promise<void> } | null>(null)
 
   const prefs = useMemo(() => {
     try { return JSON.parse(localStorage.getItem(LS_PREF) ?? '{}') } catch { return {} }
@@ -408,95 +465,265 @@ export default function App() {
     localStorage.setItem(LS_PREF, JSON.stringify({ stockView, stockSort, stockBrand, stockLeaf, sessionSort }))
   }, [stockView, stockSort, stockBrand, stockLeaf, sessionSort])
 
-  // Supabase 認証
-  useEffect(() => {
-    if (!supabase) return
-    const loadFor = async (uidv: string) => {
-      if (loadedForRef.current === uidv) return
-      loadedForRef.current = uidv
+  // ---- 複数アカウント切り替え ----
+  const updateSavedAccounts = (list: SavedAccount[]) => {
+    savedAccountsRef.current = list
+    setSavedAccounts(list)
+    storeSavedAccounts(list)
+  }
+
+  // 現在のセッションを保存済み一覧へ反映する（トークン更新時も呼ばれるので、
+  // 保存済みの refresh token が古くならない）
+  const rememberSession = (session: AuthSessionLike | null | undefined) => {
+    if (!session?.user?.id || !session.access_token || !session.refresh_token) return
+    const entry: SavedAccount = {
+      userId: session.user.id,
+      email: session.user.email ?? '',
+      accessToken: session.access_token,
+      refreshToken: session.refresh_token,
+      updatedAt: Date.now(),
+    }
+    const list = savedAccountsRef.current
+    const idx = list.findIndex((a) => a.userId === entry.userId)
+    if (idx === -1) {
+      updateSavedAccounts([...list, entry])
+    } else if (
+      list[idx].accessToken !== entry.accessToken
+      || list[idx].refreshToken !== entry.refreshToken
+      || list[idx].email !== entry.email
+    ) {
+      updateSavedAccounts(list.map((a, i) => (i === idx ? entry : a)))
+    }
+  }
+
+  const removeSavedAccount = (uidv: string) => {
+    updateSavedAccounts(savedAccountsRef.current.filter((a) => a.userId !== uidv))
+  }
+
+  // アカウントが変わったら、前の人のデータを画面・キャッシュ・保存待ちから消す
+  const resetStateForAccount = (uidv: string | null) => {
+    window.clearTimeout(saveTimer.current)
+    pendingSaveRef.current = null
+    dirtyRef.current = false
+    editedBeforeLoadRef.current = false
+    loadedForRef.current = null
+    remoteLoadedForRef.current = null
+    loadPromiseRef.current = null
+    revRef.current = 0
+    setDetailId(null)
+    setToast(null)
+    const empty = emptyState()
+    stateRef.current = empty
+    setState(empty)
+    try {
+      localStorage.removeItem(LS_KEY)
+      if (uidv) localStorage.setItem(LS_OWNER, uidv)
+      else localStorage.removeItem(LS_OWNER)
+    } catch { /* 続行 */ }
+  }
+
+  // 指定ユーザーのリモートデータを読み込む（同じユーザーの二重読み込みは束ねる）
+  const loadFor = (uidv: string): Promise<void> => {
+    if (loadPromiseRef.current?.userId === uidv) return loadPromiseRef.current.promise
+    if (remoteLoadedForRef.current === uidv) return Promise.resolve()
+    loadedForRef.current = uidv
+    const promise = (async () => {
       try {
         const remote = await loadRemoteState(uidv)
+        if (currentUidRef.current !== uidv) return
         if (remote) {
           // 次の保存リビジョンがサーバー側より必ず大きくなるようにする
           revRef.current = Math.max(revRef.current, remote.rev)
           // 読み込み中に編集されていたら、その編集を優先して保存し直す
           if (!editedBeforeLoadRef.current) {
-            setState(normalizeState({ ...emptyState(), ...remote.state }))
+            const next = normalizeState({ ...emptyState(), ...remote.state })
+            stateRef.current = next
+            setState(next)
+            try {
+              localStorage.setItem(LS_KEY, JSON.stringify(next))
+              localStorage.setItem(LS_OWNER, uidv)
+            } catch { /* 続行 */ }
           }
         }
+        // remote が無い（新規アカウント）場合は、リセット済みの空の状態のまま
       } catch { /* オフライン時はローカルで続行 */ }
+      if (currentUidRef.current !== uidv) return
       remoteLoadedForRef.current = uidv
       if (editedBeforeLoadRef.current) {
         editedBeforeLoadRef.current = false
         persistRef.current(stateRef.current)
       }
+    })()
+    loadPromiseRef.current = { userId: uidv, promise }
+    void promise.finally(() => {
+      if (loadPromiseRef.current?.promise === promise) loadPromiseRef.current = null
+    })
+    return promise
+  }
+
+  // 認証セッションの変化を処理する。ユーザーが変わったら状態をリセットして
+  // 読み直し、同じユーザーのトークン更新では保存済み一覧の更新だけ行う。
+  const handleAuthSession = (
+    session: AuthSessionLike | null | undefined,
+  ): Promise<void> | null => {
+    const uidv = session?.user?.id ?? null
+    if (session) rememberSession(session)
+    const prev = currentUidRef.current
+    userIdRef.current = uidv
+    userEmailRef.current = session?.user?.email ?? null
+    setUserId(uidv)
+    setUserEmail(session?.user?.email ?? null)
+    if (prev === uidv) {
+      return uidv && loadPromiseRef.current?.userId === uidv
+        ? loadPromiseRef.current.promise
+        : null
     }
+    currentUidRef.current = uidv
+    if (uidv) {
+      if (demoModeRef.current) {
+        // デモ中にログイン／切り替えしたらデモを終了してそのアカウントへ
+        demoModeRef.current = false
+        setDemoMode(false)
+        resetStateForAccount(uidv)
+      } else if (prev === undefined) {
+        // 起動直後: キャッシュがこのアカウントのもの（または旧版で所有者不明）
+        // なら先に表示してよい。別アカウントのキャッシュなら消す
+        let owner: string | null = null
+        try { owner = localStorage.getItem(LS_OWNER) } catch { /* 続行 */ }
+        if (owner === uidv || owner === null) {
+          try { localStorage.setItem(LS_OWNER, uidv) } catch { /* 続行 */ }
+          loadedForRef.current = null
+          remoteLoadedForRef.current = null
+          editedBeforeLoadRef.current = false
+        } else {
+          resetStateForAccount(uidv)
+        }
+      } else {
+        // ログイン・切り替えでユーザーが変わった
+        resetStateForAccount(uidv)
+      }
+      return loadFor(uidv)
+    }
+    // ログアウト・セッション失効。デモ中はデモデータを残す
+    if (!demoModeRef.current) {
+      if (prev === undefined) {
+        // 起動直後に未ログイン: 別アカウントのキャッシュだけ消す
+        // （所有者不明の旧キャッシュはログイン画面の裏に隠れたままにする）
+        let owner: string | null = null
+        try { owner = localStorage.getItem(LS_OWNER) } catch { /* 続行 */ }
+        if (owner && owner !== 'demo') resetStateForAccount(null)
+      } else {
+        resetStateForAccount(null)
+      }
+    }
+    return null
+  }
+
+  // Supabase 認証
+  useEffect(() => {
+    if (!supabase) return
     supabase.auth.getSession().then(async ({ data }) => {
-      const uidv = data.session?.user.id ?? null
-      setUserId(uidv)
+      const loadPromise = handleAuthSession(data.session)
       // ローカルにデータがある場合は先に表示し、リモート取得は裏で行う
       // （起動が通信待ちで止まらないように）。空のときだけ取得を待つ
-      if (uidv && stateRef.current.flavors.length === 0) {
-        await loadFor(uidv)
-        setAuthReady(true)
-      } else {
-        setAuthReady(true)
-        if (uidv) void loadFor(uidv)
+      if (data.session && stateRef.current.flavors.length === 0 && loadPromise) {
+        await loadPromise
       }
-    })
+      setAuthReady(true)
+    }).catch(() => setAuthReady(true))
     // 再設定リンク（#...type=recovery）で開かれた場合も拾う
     if (window.location.hash.includes('type=recovery')) setRecoveryMode(true)
     const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'PASSWORD_RECOVERY') setRecoveryMode(true)
-      const uidv = session?.user.id ?? null
-      setUserId(uidv)
-      // ログインした直後も、サーバーのデータを読み込む
-      if (uidv) void loadFor(uidv)
-      else { loadedForRef.current = null; remoteLoadedForRef.current = null }
+      handleAuthSession(session)
     })
     return () => sub.subscription.unsubscribe()
+    // handleAuthSession は ref と setState だけを使うため初回分でよい
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   // リモート保存。失敗したら指数バックオフで最大4回まで自動リトライする。
   // リトライ中に新しい状態が来たら古い方は捨てて最新だけ送るので、
   // 記録＋在庫減算のような一体の更新が二重に反映されることはない。
-  const flushSave = async () => {
-    if (savingRef.current) return
+  // 戻り値: 'ok' 保存できた / 'superseded' 新しい保存に譲った / 'failed' 失敗
+  const flushSave = async (): Promise<'ok' | 'superseded' | 'failed'> => {
+    if (savingRef.current) return 'superseded'
     const job = pendingSaveRef.current
-    if (!job) return
+    if (!job) return 'ok'
     pendingSaveRef.current = null
     savingRef.current = true
+    let result: 'ok' | 'superseded' | 'failed' = 'ok'
     let delay = 1000
     for (let attempt = 0; attempt < 4; attempt++) {
       try {
         await saveRemoteState(job.userId, job.state, job.rev)
+        result = 'ok'
         break
       } catch {
         // 新しい状態が待っているなら、この古い保存はもう送らない
-        if (pendingSaveRef.current) break
+        if (pendingSaveRef.current) { result = 'superseded'; break }
         if (attempt === 3) {
+          result = 'failed'
+          // 後で再送できるよう保存待ちに戻す（切り替え時はこれを見て中止する）
+          pendingSaveRef.current = job
           setToast({ msg: '保存に失敗しました（通信を確認してください）。データはこの端末に残っています' })
           break
         }
         await new Promise((r) => window.setTimeout(r, delay))
         delay *= 2
-        if (pendingSaveRef.current) break
+        if (pendingSaveRef.current) { result = 'superseded'; break }
       }
     }
     savingRef.current = false
-    if (pendingSaveRef.current) void flushSave()
+    if (result === 'ok' && !pendingSaveRef.current) dirtyRef.current = false
+    if (result !== 'failed' && pendingSaveRef.current) void flushSave()
+    return result
+  }
+
+  // アカウント切り替え前に、未保存の変更を保存し切る。
+  // 保存できなければ false を返し、呼び出し側は切り替えを中止する
+  // （未保存データが別アカウントへ混ざったり、消えたりしないため）。
+  const ensureSavedBeforeAccountChange = async (): Promise<boolean> => {
+    if (!supabase || demoModeRef.current || !userIdRef.current) return true
+    const uidv = userIdRef.current
+    if (loadPromiseRef.current?.userId === uidv) await loadPromiseRef.current.promise
+    if (userIdRef.current !== uidv) return false
+    window.clearTimeout(saveTimer.current)
+    if (dirtyRef.current && !pendingSaveRef.current && !savingRef.current
+      && remoteLoadedForRef.current === uidv) {
+      persistRef.current(stateRef.current)
+      window.clearTimeout(saveTimer.current)
+    }
+    let guard = 0
+    while ((pendingSaveRef.current || savingRef.current) && guard < 10) {
+      guard += 1
+      if (savingRef.current) {
+        await new Promise((r) => window.setTimeout(r, 80))
+        continue
+      }
+      const result = await flushSave()
+      if (result === 'failed') return false
+    }
+    return !pendingSaveRef.current && !savingRef.current
   }
 
   const persist = (next: AppState) => {
-    localStorage.setItem(LS_KEY, JSON.stringify(next))
+    try {
+      localStorage.setItem(LS_KEY, JSON.stringify(next))
+      if (demoModeRef.current) localStorage.setItem(LS_OWNER, 'demo')
+      else if (userIdRef.current) localStorage.setItem(LS_OWNER, userIdRef.current)
+    } catch { /* 続行 */ }
+    const uidv = userIdRef.current
     // 初回リモート読み込み前は保存しない（読み込み完了後にまとめて送る）
-    if (supabase && userId && !demoMode && remoteLoadedForRef.current !== userId) {
+    if (supabase && uidv && !demoModeRef.current && remoteLoadedForRef.current !== uidv) {
       editedBeforeLoadRef.current = true
+      dirtyRef.current = true
       return
     }
-    if (supabase && userId && !demoMode) {
+    if (supabase && uidv && !demoModeRef.current) {
+      dirtyRef.current = true
       revRef.current = Math.max(revRef.current + 1, Date.now())
-      pendingSaveRef.current = { userId, state: next, rev: revRef.current }
+      pendingSaveRef.current = { userId: uidv, state: next, rev: revRef.current }
       window.clearTimeout(saveTimer.current)
       saveTimer.current = window.setTimeout(() => { void flushSave() }, 600)
     }
@@ -506,6 +733,8 @@ export default function App() {
   persistRef.current = persist
 
   const update = (fn: (s: AppState) => AppState, toastMsg?: string, undoable = false) => {
+    // アカウント切り替え中は編集を受け付けない（別アカウントへ混ざるのを防ぐ）
+    if (accountBusyRef.current) return
     const prev = stateRef.current
     let next = normalizeState(fn(prev))
     // 使い切り予定が残量0で終了になったら、履歴とトーストで分かるようにする
@@ -522,6 +751,7 @@ export default function App() {
         ],
       }
     }
+    stateRef.current = next
     setState(next)
     persist(next)
     const finishedNote = newlyFinished.length > 0
@@ -533,7 +763,10 @@ export default function App() {
     if (msg) {
       setToast({
         msg,
-        undo: undoable ? () => { setState(prev); persist(prev); setToast(null) } : undefined,
+        undo: undoable ? () => {
+          if (accountBusyRef.current) return
+          stateRef.current = prev; setState(prev); persist(prev); setToast(null)
+        } : undefined,
       })
       window.setTimeout(() => setToast((t) => (t?.msg === msg ? null : t)), 6000)
     }
@@ -541,16 +774,166 @@ export default function App() {
 
   const startDemo = () => {
     const d = demoState()
+    demoModeRef.current = true
     setDemoMode(true)
+    stateRef.current = d
     setState(d)
-    localStorage.setItem(LS_KEY, JSON.stringify(d))
+    try {
+      localStorage.setItem(LS_KEY, JSON.stringify(d))
+      localStorage.setItem(LS_OWNER, 'demo')
+    } catch { /* 続行 */ }
   }
 
   // デモを終了してログイン画面へ戻る。デモデータは端末内のみなので消して問題ない
   const exitDemo = () => {
+    demoModeRef.current = false
     setDemoMode(false)
-    setState(emptyState())
-    localStorage.removeItem(LS_KEY)
+    const empty = emptyState()
+    stateRef.current = empty
+    setState(empty)
+    try {
+      localStorage.removeItem(LS_KEY)
+      localStorage.removeItem(LS_OWNER)
+    } catch { /* 続行 */ }
+  }
+
+  const setAccountBusyBoth = (busy: boolean) => {
+    accountBusyRef.current = busy
+    setAccountBusy(busy)
+  }
+
+  // 切り替え・追加ログインに失敗したとき、元のアカウントのセッションが
+  // 消えていたら復元する（保存済みトークンを使う）
+  const restoreSessionIfNeeded = async (prev: AuthSessionLike | null) => {
+    if (!supabase || !prev) return
+    try {
+      const { data } = await supabase.auth.getSession()
+      if (data.session?.user.id === prev.user.id) {
+        handleAuthSession(data.session)
+        return
+      }
+      const { data: restored, error } = await supabase.auth.setSession({
+        access_token: prev.access_token,
+        refresh_token: prev.refresh_token,
+      })
+      if (!error && restored.session) {
+        const loadPromise = handleAuthSession(restored.session)
+        if (loadPromise) await loadPromise
+      }
+    } catch { /* 復元できなければログイン画面から入り直してもらう */ }
+  }
+
+  const captureCurrentSession = async (): Promise<AuthSessionLike | null> => {
+    if (!supabase) return null
+    try {
+      const { data } = await supabase.auth.getSession()
+      if (data.session) rememberSession(data.session)
+      return data.session
+    } catch { return null }
+  }
+
+  // 保存済みアカウントへ切り替える。成功したら null、失敗したら理由を返す
+  const switchAccount = async (target: SavedAccount): Promise<string | null> => {
+    if (!supabase || accountBusyRef.current) return '処理中です。少し待ってください。'
+    if (target.userId === userIdRef.current && !demoModeRef.current) return null
+    setAccountBusyBoth(true)
+    try {
+      if (!(await ensureSavedBeforeAccountChange())) {
+        return '未保存の変更を保存できなかったため、切り替えを中止しました。通信を確認して、もう一度お試しください。'
+      }
+      const prevSession = await captureCurrentSession()
+      // 保存済み一覧の最新トークンを使う（表示中の古いコピーではない）
+      const latest = savedAccountsRef.current.find((a) => a.userId === target.userId) ?? target
+      const { data, error } = await supabase.auth.setSession({
+        access_token: latest.accessToken,
+        refresh_token: latest.refreshToken,
+      })
+      if (error || !data.session || data.session.user.id !== target.userId) {
+        await restoreSessionIfNeeded(prevSession)
+        return 'このアカウントのログイン状態が切れているようです。「別のアカウントでログイン」から、メールアドレスとパスワードで入り直してください。'
+      }
+      const loadPromise = handleAuthSession(data.session)
+      if (loadPromise) await loadPromise
+      setToast({ msg: `${data.session.user.email ?? latest.email} に切り替えました` })
+      return null
+    } catch {
+      return '切り替えに失敗しました。通信を確認して、もう一度お試しください。'
+    } finally {
+      setAccountBusyBoth(false)
+    }
+  }
+
+  // 別のアカウントでログイン（または新規登録）して、そのアカウントへ切り替える。
+  // 成功したら一覧に保存される。失敗したら理由を返す（成功メッセージは msg で返す）
+  const addAccount = async (
+    rawEmail: string, pw: string, mode: 'login' | 'signup',
+  ): Promise<{ error: string | null; msg?: string }> => {
+    if (!supabase || accountBusyRef.current) return { error: '処理中です。少し待ってください。' }
+    const targetEmail = rawEmail.trim()
+    if (!targetEmail || pw.length < 6) {
+      return { error: 'メールアドレスとパスワード（6文字以上）を入力してください。' }
+    }
+    if (mode === 'login' && userEmailRef.current
+      && targetEmail.toLowerCase() === userEmailRef.current.toLowerCase()
+      && !demoModeRef.current) {
+      return { error: '現在ログイン中のアカウントです。' }
+    }
+    setAccountBusyBoth(true)
+    try {
+      if (!(await ensureSavedBeforeAccountChange())) {
+        return { error: '未保存の変更を保存できなかったため、中止しました。通信を確認して、もう一度お試しください。' }
+      }
+      const prevSession = await captureCurrentSession()
+      const { data, error } = mode === 'login'
+        ? await supabase.auth.signInWithPassword({ email: targetEmail, password: pw })
+        : await supabase.auth.signUp({ email: targetEmail, password: pw })
+      if (error) {
+        await restoreSessionIfNeeded(prevSession)
+        return { error: authErrorJa(error.message) }
+      }
+      if (data.session) {
+        const loadPromise = handleAuthSession(data.session)
+        if (loadPromise) await loadPromise
+        setToast({ msg: `${data.session.user.email ?? targetEmail} に切り替えました` })
+        return { error: null, msg: 'アカウントを追加して切り替えました。' }
+      }
+      // セッションが無い＝メール確認が必要（新規登録時）
+      await restoreSessionIfNeeded(prevSession)
+      if (data.user && (data.user.identities?.length ?? 0) === 0) {
+        return { error: 'このメールアドレスは既に登録済みです。「ログイン」で追加してください。' }
+      }
+      return {
+        error: null,
+        msg: `${targetEmail} に確認メールを送りました。メール内のリンクを開いてから、「ログイン」で追加してください。`,
+      }
+    } catch {
+      return { error: 'うまくいきませんでした。通信を確認して、もう一度お試しください。' }
+    } finally {
+      setAccountBusyBoth(false)
+    }
+  }
+
+  // ログアウト。現在のアカウントは保存済み一覧からも外し、
+  // 他の保存済みアカウントはログイン画面から切り替えられるように残す
+  const logoutAccount = async () => {
+    if (!supabase || accountBusyRef.current) return
+    setAccountBusyBoth(true)
+    try {
+      if (!(await ensureSavedBeforeAccountChange())) {
+        setToast({ msg: '未保存の変更を保存できなかったため、ログアウトを中止しました。通信を確認してください' })
+        return
+      }
+      const uidv = userIdRef.current
+      await supabase.auth.signOut({ scope: 'local' })
+      if (uidv) removeSavedAccount(uidv)
+      handleAuthSession(null)
+      setTab('stock')
+      setDetailId(null)
+    } catch {
+      setToast({ msg: 'ログアウトに失敗しました。通信を確認してください' })
+    } finally {
+      setAccountBusyBoth(false)
+    }
   }
 
   const submitAuth = async () => {
@@ -640,6 +1023,12 @@ export default function App() {
     }
   }
 
+  const accountOverlay = accountBusy ? (
+    <div className="account-overlay" role="status" aria-live="polite">
+      <div className="account-overlay-card">アカウントを切り替えています…</div>
+    </div>
+  ) : null
+
   if (!authReady) return <div className="center-page">読み込んでいます…</div>
 
   // パスワード再設定（メールのリンクから戻ってきたとき）
@@ -664,6 +1053,7 @@ export default function App() {
           {loginBusy ? '処理中…' : 'パスワードを設定する'}
         </button>
         {loginMsg && <p className={loginError ? 'login-error' : undefined}>{loginMsg}</p>}
+        {accountOverlay}
       </div>
     )
   }
@@ -737,7 +1127,15 @@ export default function App() {
           </button>
         )}
         <p className="muted">以前メールリンクで使っていた方は、ログイン中のブラウザで設定タブからパスワードを設定してください。</p>
+        {savedAccounts.length > 0 && (
+          <AccountSwitcher
+            accounts={savedAccounts} currentUserId={userId} busy={accountBusy}
+            showAddForm={false}
+            onSwitch={switchAccount} onRemove={removeSavedAccount} onAdd={addAccount}
+          />
+        )}
         <button className="ghost-btn" onClick={startDemo}>ログインせずデモで試す</button>
+        {accountOverlay}
       </div>
     )
   }
@@ -776,7 +1174,13 @@ export default function App() {
         ) : tab === 'shopping' ? (
           <ShoppingTab state={state} update={update} onOpen={setDetailId} />
         ) : (
-          <SettingsTab state={state} update={update} userId={userId} demoMode={demoMode} onExitDemo={exitDemo} />
+          <SettingsTab
+            state={state} update={update} userId={userId} demoMode={demoMode}
+            onExitDemo={exitDemo}
+            savedAccounts={savedAccounts} accountBusy={accountBusy}
+            onSwitchAccount={switchAccount} onRemoveAccount={removeSavedAccount}
+            onAddAccount={addAccount} onLogout={logoutAccount}
+          />
         )}
       </main>
 
@@ -798,6 +1202,7 @@ export default function App() {
           ><span className="tab-icon">{TAB_ICONS[t]}</span><span>{label}</span></button>
         ))}
       </nav>
+      {accountOverlay}
     </div>
   )
 }
@@ -5113,6 +5518,155 @@ function NumberSetting({ value, min, onCommit }: {
   )
 }
 
+// 複数アカウント切り替え。保存済みアカウントの一覧と、別アカウントの追加。
+// 設定画面（追加フォームあり）とログイン画面（一覧のみ）で共用する。
+function AccountSwitcher({ accounts, currentUserId, busy, showAddForm, onSwitch, onRemove, onAdd }: {
+  accounts: SavedAccount[]
+  currentUserId: string | null
+  busy: boolean
+  showAddForm: boolean
+  onSwitch: (a: SavedAccount) => Promise<string | null>
+  onRemove: (userId: string) => void
+  onAdd: (
+    email: string, password: string, mode: 'login' | 'signup',
+  ) => Promise<{ error: string | null; msg?: string }>
+}) {
+  const [showForm, setShowForm] = useState(false)
+  const [mode, setMode] = useState<'login' | 'signup'>('login')
+  const [email, setEmail] = useState('')
+  const [pw, setPw] = useState('')
+  const [msg, setMsg] = useState('')
+  const [isError, setIsError] = useState(false)
+  const [formBusy, setFormBusy] = useState(false)
+
+  const sorted = [...accounts].sort((a, b) =>
+    Number(b.userId === currentUserId) - Number(a.userId === currentUserId))
+
+  const doSwitch = async (a: SavedAccount) => {
+    if (busy || formBusy || a.userId === currentUserId) return
+    setMsg(''); setIsError(false)
+    const error = await onSwitch(a)
+    if (error) { setIsError(true); setMsg(error) }
+  }
+
+  const doRemove = (a: SavedAccount) => {
+    if (busy || formBusy) return
+    if (!window.confirm(
+      `${a.email || 'このアカウント'} をこの端末の保存済み一覧から削除しますか？\n`
+      + 'アカウント自体やデータは消えません。再度使うときはログインし直してください。',
+    )) return
+    onRemove(a.userId)
+    setIsError(false)
+    setMsg('保存済み一覧から削除しました。')
+  }
+
+  const submit = async () => {
+    if (busy || formBusy || !email.trim() || pw.length < 6) return
+    setFormBusy(true); setMsg(''); setIsError(false)
+    const result = await onAdd(email, pw, mode)
+    setFormBusy(false)
+    setPw('')
+    if (result.error) {
+      setIsError(true); setMsg(result.error)
+    } else {
+      setEmail('')
+      setShowForm(false)
+      setIsError(false)
+      setMsg(result.msg ?? 'アカウントを追加しました。')
+    }
+  }
+
+  return (
+    <div className="account-switcher">
+      <h3>アカウント切り替え</h3>
+      {sorted.length > 0 ? (
+        <ul className="account-list">
+          {sorted.map((a) => {
+            const isCurrent = a.userId === currentUserId
+            return (
+              <li key={a.userId} className={isCurrent ? 'account-row current' : 'account-row'}>
+                <button
+                  type="button" className="account-main"
+                  disabled={busy || formBusy || isCurrent}
+                  onClick={() => void doSwitch(a)}
+                  aria-label={isCurrent
+                    ? `${a.email}（使用中）`
+                    : `${a.email} に切り替える`}
+                >
+                  <span className="account-email">{a.email || '（メールアドレス不明）'}</span>
+                  {isCurrent
+                    ? <span className="badge account-current-badge">使用中</span>
+                    : <span className="account-switch-label">切り替える</span>}
+                </button>
+                {!isCurrent && (
+                  <button
+                    type="button" className="ghost-btn danger account-remove"
+                    disabled={busy || formBusy}
+                    onClick={() => doRemove(a)}
+                  >削除</button>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      ) : (
+        <p className="muted">保存済みアカウントはまだありません。</p>
+      )}
+      <p className="muted account-note">
+        切り替え用に、ログイン状態（トークン）をこの端末内に保存します。
+        パスワードは保存しません。共有端末では使わないでください。
+      </p>
+      {showAddForm && !showForm && (
+        <button type="button" className="secondary-btn" disabled={busy || formBusy}
+          onClick={() => { setShowForm(true); setMsg('') }}>
+          別のアカウントでログイン
+        </button>
+      )}
+      {showAddForm && showForm && (
+        <div className="account-add-form">
+          <div className="seg">
+            <button type="button" className={mode === 'login' ? 'on' : ''}
+              onClick={() => { setMode('login'); setMsg('') }}>ログイン</button>
+            <button type="button" className={mode === 'signup' ? 'on' : ''}
+              onClick={() => { setMode('signup'); setMsg('') }}>新規登録</button>
+          </div>
+          <p className="muted">
+            {mode === 'login'
+              ? '追加するアカウントのメールアドレスとパスワードを入力してください。成功するとそのアカウントに切り替わります。'
+              : '新しいアカウント（開発用など）を作って、そのまま切り替えます。'}
+          </p>
+          <div className="col-gap">
+            <input
+              className="text-input" type="email" inputMode="email" autoComplete="email"
+              placeholder="you@example.com" value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') void submit() }}
+            />
+            <PasswordField
+              value={pw} onChange={setPw}
+              autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+              placeholder="パスワード（6文字以上）"
+              onEnter={() => void submit()}
+            />
+          </div>
+          <div className="row-gap">
+            <button type="button" className="primary-btn small grow"
+              disabled={!email.trim() || pw.length < 6 || busy || formBusy}
+              onClick={() => void submit()}>
+              {formBusy ? '処理中…' : mode === 'login' ? 'ログインして追加' : '登録して追加'}
+            </button>
+            <button type="button" className="ghost-btn" disabled={busy || formBusy}
+              onClick={() => { setShowForm(false); setPw(''); setMsg('') }}>
+              キャンセル
+            </button>
+          </div>
+        </div>
+      )}
+      {msg && <p className={isError ? 'login-error' : 'muted'}>{msg}</p>}
+    </div>
+  )
+}
+
 // ログイン中のユーザーがパスワードを設定・変更する。
 // メールリンクで登録した既存ユーザーが、パスワードを持てるようにするための入口。
 function PasswordSetting() {
@@ -5532,9 +6086,19 @@ function BelongingsSheet({ state, update, onClose }: {
   )
 }
 
-function SettingsTab({ state, update, userId, demoMode, onExitDemo }: {
+function SettingsTab({
+  state, update, userId, demoMode, onExitDemo,
+  savedAccounts, accountBusy, onSwitchAccount, onRemoveAccount, onAddAccount, onLogout,
+}: {
   state: AppState; update: Update; userId: string | null; demoMode: boolean
   onExitDemo: () => void
+  savedAccounts: SavedAccount[]; accountBusy: boolean
+  onSwitchAccount: (a: SavedAccount) => Promise<string | null>
+  onRemoveAccount: (userId: string) => void
+  onAddAccount: (
+    email: string, password: string, mode: 'login' | 'signup',
+  ) => Promise<{ error: string | null; msg?: string }>
+  onLogout: () => Promise<void>
 }) {
   const [showStats, setShowStats] = useState(false)
   const setSetting = (key: 'lowStockThreshold' | 'containerCapacity', value: number) =>
@@ -5596,12 +6160,17 @@ function SettingsTab({ state, update, userId, demoMode, onExitDemo }: {
         {demoMode && (
           <button className="primary-btn" onClick={onExitDemo}>デモを終了してログインへ</button>
         )}
+        {supabase && (
+          <AccountSwitcher
+            accounts={savedAccounts} currentUserId={userId} busy={accountBusy}
+            showAddForm
+            onSwitch={onSwitchAccount} onRemove={onRemoveAccount} onAdd={onAddAccount}
+          />
+        )}
         {userId && supabase && <PasswordSetting />}
         {userId && supabase && (
-          <button className="ghost-btn" onClick={async () => {
-            await supabase!.auth.signOut()
-            location.reload()
-          }}>ログアウト</button>
+          <button className="ghost-btn" disabled={accountBusy}
+            onClick={() => void onLogout()}>ログアウト</button>
         )}
 
         <FlavorNameRepairCheck state={state} update={update} />
