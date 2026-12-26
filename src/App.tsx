@@ -1262,10 +1262,16 @@ function useVoiceRecognition(onFinal: (alternatives: string[]) => void) {
     watchdogRef.current = null
   }
 
-  // セッションを完全に破棄する（ハンドラを外して abort）。
+  // セッションを完全に破棄する（ハンドラを外して終了させる）。
   // シートを閉じる・画面が隠れる・別シートが開始する・エラー終了時に使う。
+  // 開始済みセッションは abort() で即断すると iOS 側のマイク解放が
+  // 中途半端になり、開き直した後の新規開始が失敗しやすいため、
+  // stop() で穏やかに終了させる。未開始（許可待ち等）は abort() する。
+  // 参照（sessionRef・モジュール共有の activeVoiceCleanup）は必ず外し、
+  // 次の開始が古いセッションを引きずらないようにする。
   const disposeSession = (session: VoiceSession) => {
     if (!session.alive && sessionRef.current !== session) return
+    const wasStarted = session.started
     session.alive = false
     session.awaiting = false
     clearWatchdog()
@@ -1276,7 +1282,10 @@ function useVoiceRecognition(onFinal: (alternatives: string[]) => void) {
     recognition.onend = null
     if (sessionRef.current === session) sessionRef.current = null
     if (activeVoiceCleanup === session.cleanup) activeVoiceCleanup = null
-    try { recognition.abort() } catch { /* 終了済みなら無視 */ }
+    try {
+      if (wasStarted) recognition.stop()
+      else recognition.abort()
+    } catch { /* 終了済みなら無視 */ }
     if (mountedRef.current) setSessionActive(false)
   }
 
@@ -1840,7 +1849,7 @@ function VoiceStockSheet({ state, update, onClose }: {
           <button className="voice-mic-btn" onClick={startListening} aria-label="聞き取り開始">
             <MicIcon />
           </button>
-          <p className="muted">マイクボタンを押して話してください</p>
+          <p className="muted">{error ? 'もう一度マイクボタンを押してください' : 'マイクボタンを押して話してください'}</p>
         </div>
       )}
 
@@ -2117,7 +2126,7 @@ function VoiceRecordSheet({ flavors, usageStats, mode, existingCount, onApply, o
           <button className="voice-mic-btn" onClick={startListening} aria-label="聞き取り開始">
             <MicIcon />
           </button>
-          <p className="muted">マイクボタンを押して話してください</p>
+          <p className="muted">{error ? 'もう一度マイクボタンを押してください' : 'マイクボタンを押して話してください'}</p>
         </div>
       )}
 
