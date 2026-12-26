@@ -29,6 +29,9 @@ export interface Flavor {
   leaf: Leaf
   containers: Container[]
   finished?: boolean
+  // 買い足さず、残りを使い切ったら容器ごと終了する予定。
+  // 旧データには無いので optional。総量が0になった時点で finished になる。
+  finishWhenEmpty?: boolean
   sortOrder: number
   createdAt: number
   updatedAt: number
@@ -131,7 +134,8 @@ export const unopenedGrams = (f: Flavor) =>
 export const totalGrams = (f: Flavor) =>
   round1(openedRemaining(f) + unopenedGrams(f))
 
+// 使い切り終了予定は、残りわずかでも買い足し候補・残り少表示に出さない
 export const isLowStock = (f: Flavor, threshold: number) =>
-  !f.finished && totalGrams(f) <= threshold
+  !f.finished && !f.finishWhenEmpty && totalGrams(f) <= threshold
 
 export const round1 = (n: number) => Math.round(n * 10) / 10

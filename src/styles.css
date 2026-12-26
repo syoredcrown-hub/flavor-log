@@ -234,6 +234,20 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
   background: #fdeee2; color: var(--warn); border-radius: 999px;
   padding: 2px 10px; font-size: 13px; font-weight: 700; margin-left: 8px;
 }
+/* 使い切り終了予定: 残り少（オレンジ）と区別できる落ち着いたグレー緑 */
+.finish-chip {
+  display: inline-block; background: #e6efec; color: #52706e; border-radius: 999px;
+  padding: 2px 10px; font-size: 13px; font-weight: 700; margin-left: 8px;
+  white-space: nowrap;
+}
+.shopping-actions {
+  display: flex; flex-direction: column; gap: 6px; flex-shrink: 0;
+}
+.shopping-actions .secondary-btn, .shopping-actions .finish-btn {
+  padding: 8px 12px; font-size: 13px; white-space: nowrap;
+}
+.finish-btn { color: #52706e; }
+.shopping-note { margin: -6px 0 4px; font-size: 13px; }
 .dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 6px; }
 
 /* 棚表示 */
@@ -403,6 +417,13 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
   box-shadow: 0 1px 4px rgba(140,70,10,.3);
   background: #f39c3c; color: #fff;
   font-size: 11px; font-weight: 800; border-radius: 999px; padding: 2px 8px;
+}
+.tupper-finish {
+  position: absolute; top: 6px; left: 6px; z-index: 4;
+  box-shadow: 0 1px 4px rgba(20,70,70,.25);
+  background: rgba(82,112,110,.92); color: #fff;
+  font-size: 10px; font-weight: 800; border-radius: 999px; padding: 2px 7px;
+  white-space: nowrap;
 }
 /* 残りわずか（総量基準）: オレンジ枠＋「残り少」バッジ */
 .tupper.low .tupper-body {
@@ -727,6 +748,10 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
 }
 .help-low {
   display: inline-block; background: #f39c3c; color: #fff;
+  font-size: 11px; font-weight: 800; border-radius: 999px; padding: 2px 8px; margin-right: 6px;
+}
+.help-finish {
+  display: inline-block; background: rgba(82,112,110,.92); color: #fff;
   font-size: 11px; font-weight: 800; border-radius: 999px; padding: 2px 8px; margin-right: 6px;
 }
 .bulk-link {

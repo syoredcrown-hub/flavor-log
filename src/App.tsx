@@ -62,6 +62,40 @@ function restoreTo(f: Flavor, grams: number): Flavor {
   return { ...f, containers, updatedAt: Date.now() }
 }
 
+// 状態の整合を取る共通処理。どの操作（記録・残量変更・音声・取り込み等）で
+// 残量が変わっても、使い切り終了予定の扱いがぶれないようにする。
+// - 使い切り予定で総量（開封中＋未開封）が0になったら、容器ごと終了済みにする
+//   （containers を空にし、finished=true。在庫一覧・棚からは消える）
+// - 終了済みでも在庫が戻ったら（記録削除で戻る等）終了を取り消す
+// - 購入予定に入っているフレーバーは買い足す意思表示なので、使い切り予定を外す
+// - 終了済みフレーバーの購入予定は残さない
+function normalizeState(s: AppState): AppState {
+  const plannedIds = new Set(s.plans.map((p) => p.flavorId).filter(Boolean))
+  const flavors = s.flavors.map((f) => {
+    const total = totalGrams(f)
+    if (f.finishWhenEmpty && total <= 0) {
+      return { ...f, finished: true, finishWhenEmpty: undefined, containers: [] }
+    }
+    if (f.finished && total <= 0) {
+      return f.containers.length === 0 && !f.finishWhenEmpty
+        ? f
+        : { ...f, finishWhenEmpty: undefined, containers: [] }
+    }
+    if (f.finished && total > 0) {
+      return { ...f, finished: false }
+    }
+    if (f.finishWhenEmpty && plannedIds.has(f.id)) {
+      return { ...f, finishWhenEmpty: undefined }
+    }
+    return f
+  })
+  const finishedIds = new Set(flavors.filter((f) => f.finished).map((f) => f.id))
+  const plans = s.plans.filter((p) => !p.flavorId || !finishedIds.has(p.flavorId))
+  return flavors === s.flavors && plans.length === s.plans.length
+    ? s
+    : { ...s, flavors, plans }
+}
+
 const Tupper = memo(function Tupper({ flavor, capacity, low }: { flavor: Flavor; capacity: number; low: boolean }) {
   const remaining = openedRemaining(flavor)
   const ratio = Math.max(0, Math.min(1, remaining / Math.max(capacity, 1)))
@@ -85,6 +119,7 @@ const Tupper = memo(function Tupper({ flavor, capacity, low }: { flavor: Flavor;
         <div className="tupper-grams">{remaining}<span>g</span></div>
         {unopened > 0 && <div className="tupper-badge">未開封{unopened}</div>}
         {low && <div className="tupper-low">残り少</div>}
+        {flavor.finishWhenEmpty && <div className="tupper-finish">使い切り予定</div>}
       </div>
     </div>
   )
@@ -244,7 +279,7 @@ function PasswordField({ value, onChange, autoComplete, placeholder, onEnter }: 
 }
 
 export default function App() {
-  const [state, setState] = useState<AppState>(() => loadLocal() ?? emptyState())
+  const [state, setState] = useState<AppState>(() => normalizeState(loadLocal() ?? emptyState()))
   const [tab, setTab] = useState<Tab>('stock')
   const [detailId, setDetailId] = useState<string | null>(null)
   const [toast, setToast] = useState<{ msg: string; undo?: () => void } | null>(null)
@@ -304,7 +339,7 @@ export default function App() {
           revRef.current = Math.max(revRef.current, remote.rev)
           // 読み込み中に編集されていたら、その編集を優先して保存し直す
           if (!editedBeforeLoadRef.current) {
-            setState({ ...emptyState(), ...remote.state })
+            setState(normalizeState({ ...emptyState(), ...remote.state }))
           }
         }
       } catch { /* オフライン時はローカルで続行 */ }
@@ -390,15 +425,35 @@ export default function App() {
 
   const update = (fn: (s: AppState) => AppState, toastMsg?: string, undoable = false) => {
     const prev = stateRef.current
-    const next = fn(prev)
+    let next = normalizeState(fn(prev))
+    // 使い切り予定が残量0で終了になったら、履歴とトーストで分かるようにする
+    const newlyFinished = next.flavors.filter((f) =>
+      f.finished && !prev.flavors.find((p) => p.id === f.id)?.finished)
+    if (newlyFinished.length > 0) {
+      next = {
+        ...next,
+        history: [
+          ...next.history,
+          ...newlyFinished.map((f) => ({
+            id: uid(), flavorId: f.id, at: Date.now(), delta: 0, reason: '使い切り終了',
+          })),
+        ],
+      }
+    }
     setState(next)
     persist(next)
-    if (toastMsg) {
+    const finishedNote = newlyFinished.length > 0
+      ? `${newlyFinished.map((f) => f.name).join('、')}は使い切り終了しました`
+      : ''
+    const msg = toastMsg && finishedNote
+      ? `${toastMsg}（${finishedNote}）`
+      : toastMsg || finishedNote
+    if (msg) {
       setToast({
-        msg: toastMsg,
+        msg,
         undo: undoable ? () => { setState(prev); persist(prev); setToast(null) } : undefined,
       })
-      window.setTimeout(() => setToast((t) => (t?.msg === toastMsg ? null : t)), 6000)
+      window.setTimeout(() => setToast((t) => (t?.msg === msg ? null : t)), 6000)
     }
   }
 
@@ -667,40 +722,45 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
   const [showHelp, setShowHelp] = useState(false)
   const [showBrandPicker, setShowBrandPicker] = useState(false)
   const [showVoice, setShowVoice] = useState(false)
+  // 終了済み（使い切り終了したもの）は在庫一覧・棚・件数に出さない
+  const activeFlavors = useMemo(
+    () => state.flavors.filter((f) => !f.finished),
+    [state.flavors],
+  )
   // 登録のあるメーカー一覧（選択中のメーカーが無くなっていないかの確認用）
   const allBrands = useMemo(
-    () => [...new Set(state.flavors.map((f) => f.brand))],
-    [state.flavors],
+    () => [...new Set(activeFlavors.map((f) => f.brand))],
+    [activeFlavors],
   )
   // 選択中のブランドが無くなっていたら「すべて」として扱う
   const activeBrand = allBrands.includes(brand) ? brand : ''
   // 種類チップの件数は、選択中メーカーの中の数（組み合わせた結果が分かるように）
   const leafCounts = useMemo(() => {
     const counts = new Map<Leaf, number>()
-    for (const f of state.flavors) {
+    for (const f of activeFlavors) {
       if (activeBrand && f.brand !== activeBrand) continue
       counts.set(f.leaf, (counts.get(f.leaf) ?? 0) + 1)
     }
     return counts
-  }, [state.flavors, activeBrand])
+  }, [activeFlavors, activeBrand])
   const leafTotal = [...leafCounts.values()].reduce((sum, n) => sum + n, 0)
   // メーカー選択シートの候補。件数は選択中の種類の中の数で、多い順に並べる
   // （よく使うメーカーが上に来るので、横スクロールで探さなくてよい）
   const brandOptions = useMemo(() => {
     const counts = new Map<string, number>()
-    for (const f of state.flavors) {
+    for (const f of activeFlavors) {
       if (leaf && f.leaf !== leaf) continue
       counts.set(f.brand, (counts.get(f.brand) ?? 0) + 1)
     }
     return [...counts.entries()]
       .map(([name, count]) => ({ name, count }))
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
-  }, [state.flavors, leaf])
+  }, [activeFlavors, leaf])
   const brandOptionTotal = brandOptions.reduce((sum, b) => sum + b.count, 0)
   // メーカー×種類の絞り込み件数（検索語は除く）。ボタンに常時表示する
   const filterCount = leaf ? (leafCounts.get(leaf) ?? 0) : leafTotal
   const flavors = useMemo(() => {
-    const list = state.flavors.filter((f) =>
+    const list = activeFlavors.filter((f) =>
       (!activeBrand || f.brand === activeBrand) &&
       (!leaf || f.leaf === leaf) &&
       matchesFlavorQuery(query, f.brand, f.name))
@@ -715,7 +775,7 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
     if (sort === 'recent') sorted.sort((a, b) => b.updatedAt - a.updatedAt)
     if (sort === 'manual') sorted.sort((a, b) => a.sortOrder - b.sortOrder)
     return sorted
-  }, [state.flavors, query, sort, activeBrand, leaf])
+  }, [activeFlavors, query, sort, activeBrand, leaf])
 
   const move = (id: string, dir: -1 | 1) => {
     update((s) => {
@@ -732,7 +792,7 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
   return (
     <section>
       <FlavorNameRepairNotice state={state} update={update} />
-      {state.flavors.length > 0 && (
+      {activeFlavors.length > 0 && (
         <>
           <div className="stock-filter">
             <button
@@ -805,7 +865,7 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
         <button className="primary-btn small" onClick={() => setShowRegister(true)}>＋ 登録</button>
       </div>
       <div className="bulk-row">
-        {speechSupported() && state.flavors.length > 0 && (
+        {speechSupported() && activeFlavors.length > 0 && (
           <button className="bulk-link voice-link" onClick={() => setShowVoice(true)}>
             <MicIcon />
             音声で残量調整
@@ -822,6 +882,7 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
             <li>タッパーの真ん中がブランドとフレーバー名、右下の数字が開封中の残量（g）です。</li>
             <li><span className="help-badge">未開封2</span>右上のバッジは、まだ開けていない箱の数です。</li>
             <li><span className="help-low">残り少</span>オレンジの枠と「残り少」は、開封中＋未開封の総量が基準以下（設定で変更可）という意味です。</li>
+            <li><span className="help-finish">使い切り予定</span>買い足さずに使い切る予定のフレーバーです。残量が0になるとタッパーごと終了して棚から消えます。</li>
             <li>タッパーをタップすると、残量の変更・未開封を開ける・編集ができます。</li>
           </ul>
           <button className="primary-btn" onClick={() => setShowHelp(false)}>閉じる</button>
@@ -829,7 +890,7 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
       )}
 
       {flavors.length === 0 && (
-        state.flavors.length === 0 ? (
+        activeFlavors.length === 0 ? (
           <EmptyCard
             title="棚はまだ空っぽです"
             text="持っているフレーバーを登録すると、タッパーの棚に並んで残量がひと目で分かります。未開封のストックも一緒に登録できます。"
@@ -879,6 +940,7 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
                   {openedRemaining(f)}<small>g</small>
                   {unopenedBoxes(f).length > 0 && <small className="muted"> 未開封{unopenedBoxes(f).length}</small>}
                   {isLowStock(f, state.settings.lowStockThreshold) && <span className="low-chip">残り少</span>}
+                  {f.finishWhenEmpty && <span className="finish-chip">使い切り予定</span>}
                 </span>
               </button>
               {sort === 'manual' && (
@@ -2442,6 +2504,37 @@ function applyRemainingChange(
   }), `${flavor.name} の残量を ${newRemaining}g にしました`, true)
 }
 
+// 使い切り終了予定に回す。未開封ストックや購入予定がある場合は
+// 矛盾しないよう確認を出し、購入予定は外す（未開封も含めて使い切ったら終了）。
+function markFinishWhenEmpty(update: Update, flavor: Flavor, hasPlan: boolean) {
+  const unopened = unopenedBoxes(flavor).length
+  const notes: string[] = []
+  if (unopened > 0) {
+    notes.push(`未開封が${unopened}箱あります。未開封も含めて使い切ったら、容器ごと終了します。`)
+  }
+  if (hasPlan) notes.push('購入予定からは外します。')
+  if (notes.length > 0 &&
+    !confirm(`「${flavor.name}」を使い切り終了予定にしますか？\n${notes.join('\n')}`)) {
+    return
+  }
+  update((s) => ({
+    ...s,
+    flavors: s.flavors.map((f) => f.id === flavor.id
+      ? { ...f, finishWhenEmpty: true, updatedAt: Date.now() }
+      : f),
+    plans: s.plans.filter((p) => p.flavorId !== flavor.id),
+  }), totalGrams(flavor) <= 0 ? undefined : '使い切り終了予定にしました', true)
+}
+
+function unmarkFinishWhenEmpty(update: Update, flavor: Flavor) {
+  update((s) => ({
+    ...s,
+    flavors: s.flavors.map((f) => f.id === flavor.id
+      ? { ...f, finishWhenEmpty: undefined, updatedAt: Date.now() }
+      : f),
+  }), '使い切り予定を解除しました', true)
+}
+
 function FlavorDetail({ flavor, state, update, onBack }: {
   flavor: Flavor; state: AppState; update: Update; onBack: () => void
 }) {
@@ -2488,6 +2581,18 @@ function FlavorDetail({ flavor, state, update, onBack }: {
           <div className="muted">総量 {totalGrams(flavor)}g（未開封 {unopenedGrams(flavor)}g含む）</div>
         )}
         {isLowStock(flavor, state.settings.lowStockThreshold) && <span className="low-chip">残りわずか</span>}
+        {flavor.finishWhenEmpty && (
+          <div>
+            <span className="finish-chip">使い切り予定</span>
+            <span className="muted"> 買い足し候補には出ません。残量が0になると容器ごと終了します。</span>
+          </div>
+        )}
+        {flavor.finished && (
+          <div>
+            <span className="finish-chip">終了済み</span>
+            <span className="muted"> 使い切って終了しました。</span>
+          </div>
+        )}
         {flavor.containers.some((c) => c.opened && c.tareGrams != null) && (
           <div className="muted">
             容器の重さ: {flavor.containers.filter((c) => c.opened && c.tareGrams != null)
@@ -2501,15 +2606,33 @@ function FlavorDetail({ flavor, state, update, onBack }: {
         <button className="secondary-btn grow" disabled={summary.length === 0} onClick={() => setModal('open')}>未開封を開ける</button>
         <button className="secondary-btn grow" onClick={() => setModal('add')}>未開封を追加</button>
       </div>
-      <button className="ghost-btn" onClick={() =>
-        update((s) => ({
-          ...s,
-          plans: [...s.plans, {
-            id: uid(), flavorId: flavor.id, brand: flavor.brand, name: flavor.name,
-            gramsEach: summary[0]?.gramsEach ?? 50, quantity: 1, createdAt: Date.now(),
-          }],
-        }), '買い足しに追加しました')
-      }>買い足しに追加</button>
+      {!flavor.finished && (
+        <div className="row-gap">
+          {flavor.finishWhenEmpty ? (
+            <button className="ghost-btn" onClick={() => unmarkFinishWhenEmpty(update, flavor)}>
+              使い切り予定を解除
+            </button>
+          ) : (
+            <>
+              <button className="ghost-btn" onClick={() =>
+                update((s) => ({
+                  ...s,
+                  plans: [...s.plans, {
+                    id: uid(), flavorId: flavor.id, brand: flavor.brand, name: flavor.name,
+                    gramsEach: summary[0]?.gramsEach ?? 50, quantity: 1, createdAt: Date.now(),
+                  }],
+                }), '買い足しに追加しました')
+              }>買い足しに追加</button>
+              <button className="ghost-btn" onClick={() =>
+                markFinishWhenEmpty(
+                  update, flavor,
+                  state.plans.some((p) => p.flavorId === flavor.id),
+                )
+              }>使い切り終了予定にする</button>
+            </>
+          )}
+        </div>
+      )}
 
       {history.length > 0 && (
         <>
@@ -3825,7 +3948,7 @@ function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
       </div>
       {showVoice && (
         <VoiceRecordSheet
-          flavors={state.flavors}
+          flavors={state.flavors.filter((f) => !f.finished)}
           mode={inputMode}
           existingCount={items.length}
           onClose={() => setShowVoice(false)}
@@ -3875,7 +3998,7 @@ function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
       )}
       {showPicker && (
         <FlavorPickerSheet
-          flavors={state.flavors}
+          flavors={state.flavors.filter((f) => !f.finished)}
           addedIds={new Set(items.map((i) => i.flavorId))}
           onClose={() => setShowPicker(false)}
           onPick={(f) => {
@@ -3944,6 +4067,7 @@ function ShoppingTab({ state, update, onOpen }: {
   state: AppState; update: Update; onOpen: (id: string) => void
 }) {
   const low = state.flavors.filter((f) => isLowStock(f, state.settings.lowStockThreshold))
+  const finishers = state.flavors.filter((f) => f.finishWhenEmpty && !f.finished)
   const plannedIds = new Set(state.plans.map((p) => p.flavorId))
 
   const complete = (plan: PurchasePlan) => {
@@ -4017,20 +4141,56 @@ function ShoppingTab({ state, update, onOpen }: {
                 )}
               </span>
             </button>
-            {!plannedIds.has(f.id) && (
-              <button className="secondary-btn" onClick={() =>
-                update((s) => ({
-                  ...s,
-                  plans: [...s.plans, {
-                    id: uid(), flavorId: f.id, brand: f.brand, name: f.name,
-                    gramsEach: 50, quantity: 1, createdAt: Date.now(),
-                  }],
-                }), '購入予定に入れました')
-              }>予定に入れる</button>
-            )}
+            <span className="shopping-actions">
+              {!plannedIds.has(f.id) && (
+                <button className="secondary-btn" onClick={() =>
+                  update((s) => ({
+                    ...s,
+                    plans: [...s.plans, {
+                      id: uid(), flavorId: f.id, brand: f.brand, name: f.name,
+                      gramsEach: 50, quantity: 1, createdAt: Date.now(),
+                    }],
+                  }), '購入予定に入れました')
+                }>予定に入れる</button>
+              )}
+              <button className="ghost-btn finish-btn" onClick={() =>
+                markFinishWhenEmpty(update, f, plannedIds.has(f.id))
+              }>使い切り終了</button>
+            </span>
           </li>
         ))}
       </ul>
+
+      {finishers.length > 0 && (
+        <>
+          <h3>使い切り終了予定</h3>
+          <p className="muted shopping-note">
+            買い足さずに使い切る予定です。残量が0になると容器ごと終了して在庫から消えます。
+          </p>
+          <ul className="flavor-list">
+            {finishers.map((f) => (
+              <li key={f.id} className="flavor-row">
+                <button className="flavor-row-main" onClick={() => onOpen(f.id)}>
+                  <span className="thumb placeholder" style={{ background: brandColor(f.brand) }}>{brandAbbr(f.brand)}</span>
+                  <span className="flavor-row-text">
+                    <span className="flavor-row-name">{f.name}</span>
+                    <span className="muted">{f.brand}</span>
+                  </span>
+                  <span className="flavor-row-grams">
+                    {openedRemaining(f)}<small>g</small>
+                    {unopenedBoxes(f).length > 0 && (
+                      <small className="muted"> 総量{totalGrams(f)}g</small>
+                    )}
+                  </span>
+                </button>
+                <button className="ghost-btn finish-btn" onClick={() => unmarkFinishWhenEmpty(update, f)}>
+                  戻す
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </section>
   )
 }
@@ -4242,7 +4402,7 @@ function BulkTareSection({ state, update }: { state: AppState; update: Update })
   const [tareText, setTareText] = useState('')
 
   const rows = useMemo<BulkTareRow[]>(() => {
-    const list = state.flavors.flatMap<BulkTareRow>((f) => {
+    const list = state.flavors.filter((f) => !f.finished).flatMap<BulkTareRow>((f) => {
       const opened = f.containers.filter((c) => c.opened)
       const unopened = unopenedSummary(f)
       const unopenedText = unopened

@@ -32,7 +32,7 @@ const toCsv = (rows: (string | number)[][]) =>
 
 export function exportStockCsv(state: AppState) {
   const rows: (string | number)[][] = [
-    ['ブランド', 'フレーバー名', '葉', '開封中残量g', '未開封', '総量g', '容器の重さg'],
+    ['ブランド', 'フレーバー名', '葉', '開封中残量g', '未開封', '総量g', '容器の重さg', '状態'],
   ]
   for (const f of state.flavors) {
     const unopened = unopenedSummary(f).map((u) => `${u.gramsEach}g×${u.count}`).join('、')
@@ -40,6 +40,7 @@ export function exportStockCsv(state: AppState) {
     rows.push([
       f.brand, f.name, leafLabel(f.leaf),
       openedRemaining(f), unopened, totalGrams(f), tare,
+      f.finished ? '終了済み' : f.finishWhenEmpty ? '使い切り予定' : '',
     ])
   }
   downloadFile(`flavor-log-在庫-${stamp()}.csv`, toCsv(rows), 'text/csv;charset=utf-8')
