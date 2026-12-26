@@ -96,14 +96,6 @@ function normalizeState(s: AppState): AppState {
     : { ...s, flavors, plans }
 }
 
-/* リスト表示の残量バー: 葉の色を薄く透過させた色（文字が読める濃さ） */
-const LEAF_FILL_COLORS: Record<Leaf, string> = {
-  blonde: 'rgba(201,79,56,.16)',
-  dark: 'rgba(23,16,11,.13)',
-  cigar: 'rgba(124,79,42,.18)',
-  nonnicotine: 'rgba(217,166,121,.30)',
-}
-
 const Tupper = memo(function Tupper({ flavor, capacity, low }: { flavor: Flavor; capacity: number; low: boolean }) {
   const remaining = openedRemaining(flavor)
   const ratio = Math.max(0, Math.min(1, remaining / Math.max(capacity, 1)))
@@ -967,7 +959,7 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
               className={`flavor-row stock-row${low ? ' low' : ''}`}
               style={{
                 '--fill-pct': `${Math.round(ratio * 1000) / 10}%`,
-                '--fill-color': low ? 'rgba(243,156,60,.22)' : LEAF_FILL_COLORS[f.leaf],
+                '--fill-color': low ? '#f39c3c' : 'var(--accent)',
               } as React.CSSProperties}
             >
               <button className="flavor-row-main" onClick={() => onOpen(f.id)}>
