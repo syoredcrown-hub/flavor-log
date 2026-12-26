@@ -780,10 +780,32 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
         a.brand.localeCompare(b.brand) || a.name.localeCompare(b.name))
     }
     if (sort === 'remaining') sorted.sort((a, b) => totalGrams(a) - totalGrams(b))
-    if (sort === 'recent') sorted.sort((a, b) => b.updatedAt - a.updatedAt)
+    if (sort === 'recent') {
+      // 記録（sessions）で最後に使った日時が新しい順。
+      // 一度も記録に出ていないフレーバーは下にまとめ、ブランド・名前順にする。
+      const lastUsedAt = new Map<string, number>()
+      for (const session of state.sessions) {
+        for (const item of session.items) {
+          const prev = lastUsedAt.get(item.flavorId)
+          if (prev === undefined || session.createdAt > prev) {
+            lastUsedAt.set(item.flavorId, session.createdAt)
+          }
+        }
+      }
+      sorted.sort((a, b) => {
+        const aUsedAt = lastUsedAt.get(a.id)
+        const bUsedAt = lastUsedAt.get(b.id)
+        if (aUsedAt !== undefined && bUsedAt !== undefined && aUsedAt !== bUsedAt) {
+          return bUsedAt - aUsedAt
+        }
+        if (aUsedAt !== undefined && bUsedAt === undefined) return -1
+        if (aUsedAt === undefined && bUsedAt !== undefined) return 1
+        return a.brand.localeCompare(b.brand) || a.name.localeCompare(b.name)
+      })
+    }
     if (sort === 'manual') sorted.sort((a, b) => a.sortOrder - b.sortOrder)
     return sorted
-  }, [activeFlavors, query, sort, activeBrand, leaf])
+  }, [activeFlavors, query, sort, activeBrand, leaf, state.sessions])
 
   const move = (id: string, dir: -1 | 1) => {
     update((s) => {
