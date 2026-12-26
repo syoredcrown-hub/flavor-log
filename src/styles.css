@@ -447,6 +447,11 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
   background: var(--surface); border-radius: 18px; padding: 12px 14px; margin: 10px 0;
   box-shadow: 0 1px 2px rgba(20,70,70,.05), 0 8px 24px rgba(20,70,70,.05);
 }
+/* 在庫リスト: 行背景の左から残量割合（分母は棚と同じ容器容量）だけ葉色が満ちる */
+.flavor-row.stock-row {
+  background: linear-gradient(90deg, var(--fill-color) 0 var(--fill-pct, 0%), var(--surface) var(--fill-pct, 0%));
+}
+.flavor-row.stock-row.low { box-shadow: inset 0 0 0 1.5px rgba(243,156,60,.55), 0 1px 2px rgba(20,70,70,.05), 0 8px 24px rgba(20,70,70,.05); }
 .flavor-row-main {
   flex: 1; display: flex; align-items: center; gap: 12px;
   background: none; border: none; text-align: left; padding: 0; color: var(--ink);

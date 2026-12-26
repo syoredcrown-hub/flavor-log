@@ -96,6 +96,14 @@ function normalizeState(s: AppState): AppState {
     : { ...s, flavors, plans }
 }
 
+/* リスト表示の残量バー: 葉の色を薄く透過させた色（文字が読める濃さ） */
+const LEAF_FILL_COLORS: Record<Leaf, string> = {
+  blonde: 'rgba(201,79,56,.16)',
+  dark: 'rgba(23,16,11,.13)',
+  cigar: 'rgba(124,79,42,.18)',
+  nonnicotine: 'rgba(217,166,121,.30)',
+}
+
 const Tupper = memo(function Tupper({ flavor, capacity, low }: { flavor: Flavor; capacity: number; low: boolean }) {
   const remaining = openedRemaining(flavor)
   const ratio = Math.max(0, Math.min(1, remaining / Math.max(capacity, 1)))
@@ -928,8 +936,18 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
         </div>
       ) : (
         <ul className="flavor-list">
-          {flavors.map((f) => (
-            <li key={f.id} className="flavor-row">
+          {flavors.map((f) => {
+            const low = isLowStock(f, state.settings.lowStockThreshold)
+            const ratio = Math.max(0, Math.min(1, openedRemaining(f) / Math.max(state.settings.containerCapacity, 1)))
+            return (
+            <li
+              key={f.id}
+              className={`flavor-row stock-row${low ? ' low' : ''}`}
+              style={{
+                '--fill-pct': `${Math.round(ratio * 1000) / 10}%`,
+                '--fill-color': low ? 'rgba(243,156,60,.22)' : LEAF_FILL_COLORS[f.leaf],
+              } as React.CSSProperties}
+            >
               <button className="flavor-row-main" onClick={() => onOpen(f.id)}>
                 <span className="thumb placeholder" style={{ background: brandColor(f.brand) }}>{brandAbbr(f.brand)}</span>
                 <span className="flavor-row-text">
@@ -939,7 +957,7 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
                 <span className="flavor-row-grams">
                   {openedRemaining(f)}<small>g</small>
                   {unopenedBoxes(f).length > 0 && <small className="muted"> 未開封{unopenedBoxes(f).length}</small>}
-                  {isLowStock(f, state.settings.lowStockThreshold) && <span className="low-chip">残り少</span>}
+                  {low && <span className="low-chip">残り少</span>}
                   {f.finishWhenEmpty && <span className="finish-chip">使い切り予定</span>}
                 </span>
               </button>
@@ -950,7 +968,8 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
                 </span>
               )}
             </li>
-          ))}
+            )
+          })}
         </ul>
       )}
 
