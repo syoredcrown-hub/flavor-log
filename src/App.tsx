@@ -1243,12 +1243,9 @@ function VoiceStockSheet({ state, update, onClose }: {
     setPhase('ready')
   }
 
-  // 開いたらすぐ聞き取り開始（許可ダイアログが出たら許可してもらう）
-  useEffect(() => {
-    startListening()
-    return () => recognitionRef.current?.abort()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  // シートを開いただけでは聞き取りを始めない。
+  // マイクボタン（または「続けて入力」「もう一度話す」）を押してから開始する。
+  useEffect(() => () => recognitionRef.current?.abort(), [])
 
   const apply = () => {
     if (!selected || !amountValid || amount == null) return
@@ -1309,9 +1306,10 @@ function VoiceStockSheet({ state, update, onClose }: {
   }
 
   // メーカー選択を開く間は聞き取りを止める。
-  // 入力待ちだった場合は、選んだ直後にそのまま話せるよう聞き取りを再開する。
+  // 聞き取り中だった場合だけ、選んだ直後に聞き取りを再開する。
+  // 開始前にメーカーを選んだ場合は自動で始めず、マイクボタンを待つ。
   const openBrandPicker = () => {
-    resumeAfterBrandPickRef.current = phase === 'ready' || phase === 'listening'
+    resumeAfterBrandPickRef.current = phase === 'listening'
     recognitionRef.current?.abort()
     if (phase === 'listening') setPhase('ready')
     setShowBrandPicker(true)
@@ -1388,7 +1386,7 @@ function VoiceStockSheet({ state, update, onClose }: {
           <button className="voice-mic-btn" onClick={startListening} aria-label="聞き取り開始">
             <MicIcon />
           </button>
-          <p className="muted">タップして話す</p>
+          <p className="muted">マイクボタンを押して話してください</p>
         </div>
       )}
 
@@ -1663,12 +1661,9 @@ function VoiceRecordSheet({ flavors, usageStats, mode, existingCount, onApply, o
     setPhase('ready')
   }
 
-  // 開いたらすぐ聞き取り開始（許可ダイアログが出たら許可してもらう）
-  useEffect(() => {
-    startListening()
-    return () => recognitionRef.current?.abort()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  // シートを開いただけでは聞き取りを始めない。
+  // マイクボタン（または「続けて入力」「もう一度話す」）を押してから開始する。
+  useEffect(() => () => recognitionRef.current?.abort(), [])
 
   const patchRow = (key: number, patch: Partial<VoiceRecordRow>) =>
     setRows(rows.map((r) => (r.key === key ? { ...r, ...patch } : r)))
@@ -1707,7 +1702,7 @@ function VoiceRecordSheet({ flavors, usageStats, mode, existingCount, onApply, o
           <button className="voice-mic-btn" onClick={startListening} aria-label="聞き取り開始">
             <MicIcon />
           </button>
-          <p className="muted">タップして話す</p>
+          <p className="muted">マイクボタンを押して話してください</p>
         </div>
       )}
 
