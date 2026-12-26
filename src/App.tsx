@@ -4005,6 +4005,9 @@ function RecordTab({ state, update, sort, setSort, canSendStats }: {
   }, [state.sessions, sort, query])
 
   const recent = [...state.sessions].sort((a, b) => b.createdAt - a.createdAt).slice(0, 3)
+  // 「前回と同じ」は直近1件をテンプレートとして複製する（既存の「もう一度」と同じ経路）。
+  // 直近カードは直近3件から選ぶ用、こちらは入口からワンタップで前回を再現する用。
+  const latest = recent[0]
 
   const saveSession = (
     draft: Session, original: Session | null, deduct: boolean,
@@ -4092,10 +4095,19 @@ function RecordTab({ state, update, sort, setSort, canSendStats }: {
         </>
       )}
 
-      <div className="record-actions">
+      <div className={latest ? 'record-actions has-repeat' : 'record-actions'}>
         <button className="primary-btn grow" onClick={() => { setCreating(null); setEditing(null); setShowForm(true) }}>
           ＋ 新しい記録をつける
         </button>
+        {latest && (
+          <button
+            className="secondary-btn repeat-btn"
+            aria-label={`前回と同じミックスで記録（${latest.items.map((i) => `${i.name} ${fmtNum(i.grams)}g`).join(' / ')}）`}
+            onClick={() => { setEditing(null); setCreating(latest); setShowForm(true) }}
+          >
+            前回と同じ
+          </button>
+        )}
         <button className="secondary-btn belongings-btn" onClick={() => setShowBelongings(true)}>
           持ち物
         </button>

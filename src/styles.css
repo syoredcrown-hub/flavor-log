@@ -933,9 +933,13 @@ div.bulk-legend-note { margin-left: 0; }
 .settings-group-body h3 { margin: 18px 0 10px; font-size: 16px; }
 .settings-group-body .field-label:first-child { margin-top: 2px; }
 
-/* 記録タブ上部のアクション（新規記録＋持ち物） */
+/* 記録タブ上部のアクション（新規記録＋前回と同じ＋持ち物） */
 .record-actions { display: flex; gap: 10px; align-items: stretch; margin: 16px 0; }
 .record-actions .primary-btn { margin: 0; }
+/* 「前回と同じ」があるときは新規記録を1行目にし、2行目に前回と同じ＋持ち物を並べる */
+.record-actions.has-repeat { flex-wrap: wrap; }
+.record-actions.has-repeat .primary-btn { flex: 1 1 100%; }
+.repeat-btn { flex: 1; white-space: nowrap; }
 .belongings-btn { white-space: nowrap; padding-left: 20px; padding-right: 20px; }
 
 /* 記録入力中からの所有リスト追加 */
