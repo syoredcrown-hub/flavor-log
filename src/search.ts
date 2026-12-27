@@ -1,6 +1,6 @@
 // フレーバー検索の日本語対応。
 // 英語名のまま表示し、検索だけカタカナ・ひらがな・通称でも当たるようにする。
-// 辞書引きのみで判定するので、カタログ全件（約3,600件）でも速度は落ちない。
+// 辞書引きのみで判定するので、カタログ全件（約3,900件）でも速度は落ちない。
 
 // 検索用の正規化: 全角/半角（NFKC）、ひらがな→カタカナ、小書き→大書き、
 // 長音・記号・空白の除去、小文字化。
@@ -20,11 +20,12 @@ return s
 }
 
 // ---- ブランドのカタカナ読み・通称辞書 ----
-// キーは英語ブランド名の正規化形。カタログ77ブランド＋在庫にありそうな別表記。
+// キーは英語ブランド名の正規化形。カタログ88ブランド＋在庫にありそうな別表記。
 // 読みは部分一致で判定するので「ファーヘル」でも「アルファーヘル」に当たる。
 const BRAND_READINGS: Record<string, string[]> = {
 abukhaliq: ['アブハリク', 'アブカリク'],
 adalya: ['アダリヤ', 'アダリア'],
+ahirushisha: ['アヒルシーシャ', 'アヒル'],
 afzal: ['アフザル'],
 alamasi: ['アルアマシ', 'アラマシ', 'アマシ'],
 alfakher: ['アルファーヘル', 'ファーヘル', 'アルファヘル', 'ファヘル'],
@@ -41,6 +42,10 @@ blackburn: ['ブラックバーン'],
 bonche: ['ボンチェ', 'ボンシェ'],
 bsシーシャ: ['ビーエスシーシャ'],
 buta: ['ブータ', 'ブタ'],
+chaba: ['チャバ'],
+chabacco: ['チャバッコ', 'チャバ'],
+chillcloud: ['チルクラウド'],
+cova: ['コバ'],
 crescents: ['クレッセンツ', 'クレスセンツ', 'クレセント'],
 daim: ['ダイム'],
 dani: ['ダニ'],
@@ -54,15 +59,20 @@ dozaj: ['ドザジ', 'ドザージ'],
 element: ['エレメント'],
 eternalsmoke: ['エターナルスモーク'],
 frutas: ['フルタス'],
+fantasiaherbal: ['ファンタジアハーバル', 'ファンタジア', 'ハーバル'],
+fantasia: ['ファンタジア'],
 fumari: ['フマリ'],
 gixom: ['ギクソム', 'ジクソム'],
 goldenlayalina: ['ゴールデンラヤリーナ', 'ラヤリーナ', 'ゴールデンラヤライン', 'ラヤライン', 'ラヤリーナヤライール', 'ヤライール'],
 goldenlayaline: ['ゴールデンラヤリーナ', 'ラヤリーナ', 'ゴールデンラヤライン', 'ラヤライン'],
 hookafina: ['フーカフィナ', 'フカフィーナ'],
+hydroherbal: ['ハイドロハーバル', 'ハイドロ', 'ハーバル'],
+hydro: ['ハイドロ'],
 jent: ['ジェント'],
 jibiar: ['ジビアール', 'ジビアル'],
 khaleej: ['ハリージ', 'カリージュ', 'カレージ'],
 kismet: ['キスメット', 'キズメット'],
+korodo: ['コロド'],
 kraken: ['クラーケン', 'クラケン'],
 layalinayalayl: ['ラヤリーナヤライール', 'ラヤリーナ', 'ヤライール', 'ゴールデンラヤリーナ', 'ゴールデンラヤライン', 'ラヤライン'],
 lirra: ['リラ'],
@@ -70,6 +80,7 @@ malaki: ['マラキ'],
 mazaya: ['マザヤ', 'マザーヤ'],
 mezza: ['メッザ', 'メザ'],
 mixto: ['ミクスト'],
+mohala: ['モハラ'],
 motto: ['モット'],
 musthave: ['マストハブ', 'マストハヴ', 'マスハブ'],
 nakhla: ['ナフラ', 'ナハラ'],
@@ -89,6 +100,9 @@ serbetli: ['セルベトリ', 'シェルベトリ', 'シェルベットリ'],
 shishakartel: ['シーシャカルテル', 'カルテル'],
 smyrna: ['スミルナ', 'イズミル'],
 socialsmoke: ['ソーシャルスモーク'],
+soex: ['ソエックス', 'ソエクス'],
+spacesmokepaste: ['スペーススモークペースト', 'スペーススモーク'],
+spacesmoke: ['スペーススモーク'],
 starsmokers: ['スタースモーカーズ'],
 starbuzz: ['スターバズ'],
 starbuzzvintage: ['スターバズヴィンテージ', 'ヴィンテージ'],
@@ -97,6 +111,7 @@ tangiers: ['タンジールス', 'タンジール'],
 ticktock: ['チックタック', 'ティックトック'],
 tokyoshisha: ['トウキョウシーシャ', 'トウキョウ'],
 tombacco: ['トンバッコ', 'トンバコ', 'トムバッコ', 'トムバコ'],
+tombaccoherbal: ['トムバッコハーバル', 'トンバッコハーバル', 'トムバッコ', 'トンバッコ', 'ハーバル'],
 tombaccoblackline: ['トンバッコブラックライン', 'ブラックライン'],
 trifecta: ['トライフェクタ', 'トリフェクタ'],
 troy: ['トロイ'],
@@ -112,6 +127,9 @@ shun: ['シュン'],
 // shishadex等の旧表記・通称（aliases）を相互に検索・照合できるようにする。
 const BRAND_ALIAS_GROUPS: { canonical: string; aliases: string[] }[] = [
 { canonical: 'Golden Layalina', aliases: ['Layalina Ya Layl', 'Golden Layaline'] },
+{ canonical: 'SPACE SMOKE Paste', aliases: ['SPACE SMOKE'] },
+{ canonical: 'Fantasia Herbal', aliases: ['Fantasia'] },
+{ canonical: 'Hydro Herbal', aliases: ['Hydro'] },
 ]
 
 // ブランド名から、同じブランドの別表記（正規化済み）を返す。
@@ -276,6 +294,37 @@ max: ['マックス'], pipe: ['パイプ'], guavi: ['グァビ', 'グアビ'],
 mxn: ['エムエックスエヌ'], whiteline: ['ホワイトライン'],
 blackline: ['ブラックライン'], water: ['ウォーター', 'ミズ'],
 waffles: ['ワッフル'],
+// ノンニコチン銘柄でよく出る語
+satsuma: ['サツマ', 'ミカン'], pickled: ['ピクルド', 'ウメボシ'],
+potate: ['ポテト', 'サツマイモ'], noble: ['ノーブル'], bar: ['バー'],
+hotcake: ['ホットケーキ'], fragrant: ['フレグラント', 'キンモクセイ'],
+kosui: ['コウスイ', 'ナシ'], buntan: ['ブンタン'], kyoho: ['キョウホウ', 'ブドウ'],
+edo: ['エド'], sarasa: ['サラサ'], bouquet: ['ブーケ'], kaeru: ['カエル'],
+tonic: ['トニック'], sayama: ['サヤマ'], hinoki: ['ヒノキ'],
+sypress: ['サイプレス', 'ヒノキ'], conpota: ['コンポタ'],
+isrand: ['アイランド', 'シマ'], hiyashi: ['ヒヤシ'], ocean: ['オーシャン', 'ウミ'],
+chinese: ['チャイニーズ'], cranberries: ['クランベリー'],
+powdered: ['パウダー'], frosty: ['フロスティ'], melissa: ['メリッサ', 'レモンバーム'],
+northern: ['ノーザン', 'キタ'], poppy: ['ポピー', 'ケシ'],
+clementine: ['クレメンタイン', 'ミカン'], bonbon: ['ボンボン'],
+chamomile: ['カモミール'], booster: ['ブースター'], icy: ['アイシー'],
+arctic: ['アークティック'], aurora: ['オーロラ'], viper: ['バイパー'],
+twist: ['ツイスト'], hurricane: ['ハリケーン'],
+hydroponics: ['ハイドロポニックス'], hydropurple: ['ハイドロパープル'],
+jolly: ['ジョリー'], molly: ['モリー'], deux: ['ドゥ'], qing: ['チン'],
+rubus: ['ルブス'], razmataz: ['ラズマタズ'], lightning: ['ライトニング'],
+avalanche: ['アバランチ'], java: ['ジャバ', 'ジャワ'], kali: ['カリ'],
+drizzle: ['ドリズル'], venom: ['ベノム'], feen: ['フィーン'],
+adios: ['アディオス'], dirty: ['ダーティー'], blonde: ['ブロンド'],
+dragon: ['ドラゴン'], breath: ['ブレス'], incredible: ['インクレディブル'],
+magic: ['マジック'], fuzzy: ['ファジー'], naval: ['ネーバル', 'オレンジ'],
+purple: ['パープル', 'ムラサキ'], haze: ['ヘイズ'], surfer: ['サーファー'],
+cuban: ['キューバン'], mary: ['メアリー'], jane: ['ジェーン'],
+menage: ['メナージュ'], rainbow: ['レインボー', 'ニジ'], burst: ['バースト'],
+screwdriver: ['スクリュードライバー'], milky: ['ミルキー'],
+slurm: ['スラーム'], fuel: ['フューエル'], mangorich: ['マンゴーリッチ'],
+marme: ['マルメ'], alien: ['エイリアン'], monkey: ['モンキー', 'サル'],
+unicorn: ['ユニコーン'], play: ['プレイ'], after: ['アフター'],
 }
 
 // フレーズの通称・略称。正規化した名前にキーが含まれれば読みを追加する。

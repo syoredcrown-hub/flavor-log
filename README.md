@@ -104,17 +104,21 @@ Shift_JISのCSVも読めます）。
   認可済み銘柄（73ブランド・3,228フレーバー、葉種付き）に、
   ノンニコチン・ノンタバコのDeCloud（54件）とFRU+TAS（66件）、
   Lirraの認可銘柄（132件）、認可台帳で確認できた直近認可分（159件。
-  BAZA・Sapphire Crownの新規2ブランド含む）を加えた
-  77ブランド・3,639フレーバーを
-  `public/catalog.json` に同梱しています（2026-12-27更新。DeCloud・FRU+TAS以外の
-  日本未認可銘柄は含みません。2ブランドは内容量50gチップのみで価格表示なし）。内容量と認可価格は、認可たばこデータベース
+  BAZA・Sapphire Crownの新規2ブランド含む）、国内通販・公式ストアで
+  名前・内容量・価格を確認できたノンニコチン銘柄（216件、11ブランド。
+  AHIRU SHISHA・Chaba・ChillCloud・COVA・Fantasia Herbal・Hydro Herbal・
+  Korodo・MOHALA・SoeX・SPACE SMOKE Paste・Tombacco HERBAL）を加えた
+  88ブランド・3,855フレーバーを
+  `public/catalog.json` に同梱しています（2026-12-27更新。ノンニコチン以外の
+  日本未認可銘柄は含みません。DeCloud・FRU+TAS・Tombacco HERBALは
+  内容量チップのみで価格表示なし）。内容量と認可価格は、認可たばこデータベース
   （https://flavor-authorization.y8a.jp/）の台帳とブランド+フレーバー名で
   突き合わせて補完しています（一致しない67銘柄は内容量チップなし。
   自由入力で登録できます）。
   登録フォームを開いたときだけ読み込み、読めない場合は同梱スナップショット
   （主要メーカーの代表銘柄）を使います。一覧にないものは手入力できます。
   更新する場合はshishadexの `database/flavor-dataset.json` を取り直して
-  `ap` が `approved` の銘柄と、例外のDeCloud・FRU+TASを抽出し、
+  `ap` が `approved` の銘柄と、例外のノンニコチン銘柄（`extraBrands`）を抽出し、
   Lirra・直近認可分など台帳から加えた銘柄が消えないよう突き合わせたうえで、
   内容量・価格を台帳と照合して `public/catalog.json` を差し替えてください。
   なおブランド名は一般的な表記に寄せてあり、shishadexの

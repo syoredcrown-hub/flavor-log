@@ -38,6 +38,19 @@ const BRAND_COLORS: Record<string, string> = {
   'TANGIERS': '#922b21',
   'TRIFECTA': '#1e8449',
   'ZOMO': '#b03a2e',
+  // ノンニコチン（2026-12-27追加分）
+  'AHIRU SHISHA': '#b7950b',
+  'CHABA': '#2e7d32',
+  'CHILLCLOUD': '#2471a3',
+  'COVA': '#a93226',
+  'FANTASIA HERBAL': '#c2185b',
+  'HYDRO HERBAL': '#00838f',
+  'KORODO': '#6a1b9a',
+  'MOHALA': '#e65100',
+  'SOEX': '#1565c0',
+  'SPACE SMOKE PASTE': '#283593',
+  'SPACE SMOKE': '#283593',
+  'TOMBACCO HERBAL': '#558b2f',
 }
 
 const PALETTE = [
@@ -117,8 +130,10 @@ export const CATALOG_SNAPSHOT: CatalogEntry[] = [
 
 // shishadex（https://shishadex.com/database/）の認可済み銘柄に、
 // ノンニコチンのDeCloud・FRU+TAS、Lirraの認可銘柄、認可台帳で確認できた
-// 直近認可分（BAZA・Sapphire Crown含む）を加えて同梱した
-// public/catalog.json（2026-12-27更新、77ブランド・3,639フレーバー）。
+// 直近認可分（BAZA・Sapphire Crown含む）、国内通販・公式ストアで
+// 名前・内容量・価格を確認できたノンニコチン銘柄（216件、11ブランド。
+// Tombacco HERBALのみ価格未確認のため価格0＝表示なし）を加えて同梱した
+// public/catalog.json（2026-12-27更新、88ブランド・3,855フレーバー）。
 // 登録フォームを開いたときだけ遅延読み込みし、読めなかった場合は
 // 上のスナップショットにフォールバックする。
 // 形式: { brands: [[ブランド, [[フレーバー名, [[内容量g, 認可価格円], ...], 葉種], ...]], ...] }
@@ -129,7 +144,12 @@ export const CATALOG_SNAPSHOT: CatalogEntry[] = [
 
 // 葉種が不明な銘柄は、ダークリーフ系ブランドで推定する（登録時に変更可）。
 // ノンニコチンのブランド（カタログ候補から選ぶと初期値がノンニコチンになる）
-const NON_NICOTINE_BRANDS = new Set(['DECLOUD', 'FRU+TAS'])
+const NON_NICOTINE_BRANDS = new Set([
+  'DECLOUD', 'FRU+TAS',
+  'AHIRU SHISHA', 'CHABA', 'CHILLCLOUD', 'COVA', 'FANTASIA HERBAL',
+  'HYDRO HERBAL', 'KORODO', 'MOHALA', 'SOEX', 'SPACE SMOKE PASTE',
+  'TOMBACCO HERBAL',
+])
 
 const DARK_BRANDS = new Set([
   'BAZA', 'DARKSIDE', 'MUST HAVE', 'MUSTHAVE', 'TANGIERS', 'ELEMENT',
