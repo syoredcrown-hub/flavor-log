@@ -33,6 +33,9 @@ const LS_PREF = 'flavor-log-prefs-v1'
 // ローカルキャッシュ（LS_KEY）がどのアカウントのものかを示す。
 // アカウント切り替え時に別人のキャッシュを表示・保存しないための印。
 const LS_OWNER = 'flavor-log-state-owner-v1'
+// ローカルキャッシュに未保存（リモート未反映）の編集があるアカウント。
+// 再読み込み時に古いリモートで上書きして編集を消さないための印。
+const LS_DIRTY = 'flavor-log-state-dirty-v1'
 // 複数アカウント切り替え用に端末内へ保存するログイン状態。
 // パスワードは保存せず、Supabase のセッション（トークン）だけを持つ。
 const LS_ACCOUNTS = 'flavor-log-accounts-v1'
@@ -91,15 +94,26 @@ function deductFrom(f: Flavor, grams: number): Flavor {
 }
 
 function restoreTo(f: Flavor, grams: number): Flavor {
-  const idx = f.containers.findIndex((c) => c.opened)
-  if (idx === -1) {
+  // 戻し先は先頭の開封中容器ではなく、残量の多い容器（同量なら風袋あり）。
+  // 空の風袋なし容器へ戻して中身と風袋を分けてしまわないため。
+  // 全て空なら風袋のある容器へ戻す。
+  const opened = f.containers.filter((c) => c.opened)
+  const target = opened.reduce<typeof opened[number] | undefined>((best, c) => {
+    if (!best || c.remaining > best.remaining) return c
+    if (c.remaining === best.remaining && c.tareGrams != null && best.tareGrams == null) {
+      return c
+    }
+    return best
+  }, undefined)
+  if (!target) {
+    if (grams <= 0) return f
     return {
       ...f, updatedAt: Date.now(),
       containers: [...f.containers, { id: uid(), gramsEach: Math.max(grams, 50), remaining: grams, opened: true }],
     }
   }
-  const containers = f.containers.map((c, i) =>
-    i === idx ? { ...c, remaining: round1(c.remaining + grams) } : c)
+  const containers = f.containers.map((c) =>
+    c.id === target.id ? { ...c, remaining: round1(c.remaining + grams) } : c)
   return { ...f, containers, updatedAt: Date.now() }
 }
 
@@ -115,13 +129,23 @@ function openUnopenedBox(f: Flavor, gramsEach?: number, replace = false): Flavor
   const emptyContainer =
     f.containers.find((c) => c.opened && c.remaining <= 0 && c.tareGrams != null) ??
     f.containers.find((c) => c.opened && c.remaining <= 0)
+  // 「入れ替える」で空容器が無い場合は、捨てる側の容器の風袋を
+  // 新しく開けた箱へ引き継ぐ（同じタッパーへ移す想定）。
+  // 引き継いだ元の容器行は消し、風袋と中身が分かれないようにする。
+  const tareSource = replace && !emptyContainer
+    ? f.containers.find((c) => c.opened && c.tareGrams != null)
+    : undefined
 
   const containers = f.containers.flatMap((c, i) => {
+    if (tareSource && c.id === tareSource.id) return []
     if (i === boxIndex) {
       // 空容器へ移す場合は未開封箱の行自体を消し、総量を二重に数えない。
       return emptyContainer
         ? []
-        : [{ ...c, opened: true, remaining: c.gramsEach }]
+        : [{
+            ...c, opened: true, remaining: c.gramsEach,
+            ...(tareSource ? { tareGrams: tareSource.tareGrams } : {}),
+          }]
     }
     if (emptyContainer && c.id === emptyContainer.id) {
       return [{
@@ -193,7 +217,11 @@ function normalizeState(s: AppState): AppState {
     return f
   })
   const finishedIds = new Set(flavors.filter((f) => f.finished).map((f) => f.id))
-  const plans = s.plans.filter((p) => !p.flavorId || !finishedIds.has(p.flavorId))
+  const flavorIds = new Set(flavors.map((f) => f.id))
+  // 終了済み・削除済みフレーバーの購入予定は残さない
+  // （残ると「購入済み」で在庫がどこにも足されず予定だけ消える）
+  const plans = s.plans.filter((p) =>
+    !p.flavorId || (flavorIds.has(p.flavorId) && !finishedIds.has(p.flavorId)))
   return flavors === s.flavors && plans.length === s.plans.length
     ? s
     : { ...s, flavors, plans }
@@ -579,6 +607,7 @@ export default function App() {
     setState(empty)
     try {
       localStorage.removeItem(LS_KEY)
+      localStorage.removeItem(LS_DIRTY)
       if (uidv) localStorage.setItem(LS_OWNER, uidv)
       else localStorage.removeItem(LS_OWNER)
     } catch { /* 続行 */ }
@@ -653,10 +682,17 @@ export default function App() {
         let owner: string | null = null
         try { owner = localStorage.getItem(LS_OWNER) } catch { /* 続行 */ }
         if (owner === uidv || owner === null) {
-          try { localStorage.setItem(LS_OWNER, uidv) } catch { /* 続行 */ }
+          let dirtyOwner: string | null = null
+          try {
+            localStorage.setItem(LS_OWNER, uidv)
+            dirtyOwner = localStorage.getItem(LS_DIRTY)
+          } catch { /* 続行 */ }
           loadedForRef.current = null
           remoteLoadedForRef.current = null
-          editedBeforeLoadRef.current = false
+          // 前回保存し切れなかった編集がローカルにある場合は、
+          // 古いリモートで上書きせず、ローカルを保存し直す
+          editedBeforeLoadRef.current = dirtyOwner === uidv
+          dirtyRef.current = dirtyOwner === uidv
         } else {
           resetStateForAccount(uidv)
         }
@@ -737,7 +773,14 @@ export default function App() {
       }
     }
     savingRef.current = false
-    if (result === 'ok' && !pendingSaveRef.current) dirtyRef.current = false
+    if (result === 'ok' && !pendingSaveRef.current) {
+      dirtyRef.current = false
+      try {
+        if (localStorage.getItem(LS_DIRTY) === job.userId) {
+          localStorage.removeItem(LS_DIRTY)
+        }
+      } catch { /* 続行 */ }
+    }
     if (result !== 'failed' && pendingSaveRef.current) void flushSave()
     return result
   }
@@ -780,10 +823,12 @@ export default function App() {
     if (supabase && uidv && !demoModeRef.current && remoteLoadedForRef.current !== uidv) {
       editedBeforeLoadRef.current = true
       dirtyRef.current = true
+      try { localStorage.setItem(LS_DIRTY, uidv) } catch { /* 続行 */ }
       return
     }
     if (supabase && uidv && !demoModeRef.current) {
       dirtyRef.current = true
+      try { localStorage.setItem(LS_DIRTY, uidv) } catch { /* 続行 */ }
       revRef.current = Math.max(revRef.current + 1, Date.now())
       pendingSaveRef.current = { userId: uidv, state: next, rev: revRef.current }
       window.clearTimeout(saveTimer.current)
@@ -843,6 +888,7 @@ export default function App() {
     try {
       localStorage.setItem(LS_KEY, JSON.stringify(d))
       localStorage.setItem(LS_OWNER, 'demo')
+      localStorage.removeItem(LS_DIRTY)
     } catch { /* 続行 */ }
   }
 
@@ -856,6 +902,7 @@ export default function App() {
     try {
       localStorage.removeItem(LS_KEY)
       localStorage.removeItem(LS_OWNER)
+      localStorage.removeItem(LS_DIRTY)
     } catch { /* 続行 */ }
   }
 
@@ -2461,6 +2508,12 @@ function VoiceStockSheet({ state, update, onClose }: {
                   開封中の容器がないため、新しい開封中容器として登録します（未開封はそのままです）。
                 </p>
               )}
+              {currentRemaining <= 0 && round1(amount!) > 0 &&
+                unopenedBoxes(selected).length > 0 && (
+                <p className="warn">
+                  未開封ストックがあります。未開封を開けた分なら、先に「未開封を開ける」を使うと二重に増えません。
+                </p>
+              )}
             </div>
           )}
 
@@ -3245,7 +3298,9 @@ function FlavorForm({ title, initial, onClose, onSave }: {
   const [name, setName] = useState(initial?.name ?? '')
   const [leaf, setLeaf] = useState<Leaf>(initial?.leaf ?? 'blonde')
   // 風袋（容器の重さ）。編集時は開封中容器の登録値を初期表示する。
-  const initialTare = initial?.containers.find((c) => c.opened && c.tareGrams != null)?.tareGrams
+  const initialTareContainer = initial?.containers.find((c) => c.opened && c.tareGrams != null)
+  const initialTare = initialTareContainer?.tareGrams
+  const initialOpened = initial?.containers.filter((c) => c.opened) ?? []
   // 風袋があるとき、残量欄は「量った値（容器込み）」として扱い、保存時に風袋を引く。
   // 編集時は保存済み残量（風袋引き済み）に風袋を足した値を初期表示し、二重に引かない。
   const [remaining, setRemaining] = useState(
@@ -3362,14 +3417,17 @@ function FlavorForm({ title, initial, onClose, onSave }: {
   // 風袋を引いた残量（保存される値）。マイナスなら入力ミスとして保存を止める
   const netRemaining = hasTare ? round1((hasGross ? grossValue : 0) - round1(tareValue)) : null
   const tareOver = netRemaining != null && hasGross && netRemaining < 0
-  // 編集で開封中の残量を0にすると開封中容器が作られないため、風袋の保存先が無い
-  const tareDisabled = !!initial && !(grossValue > 0)
 
   const changeTare = (v: string) => {
-    // 風袋を消したら、残量欄を容器込みの値から風袋引き済みの残量に戻す
-    // （消しただけで残量が風袋分増えてしまわないように）
-    if (hasTare && v.trim() === '' && hasGross) {
-      setRemaining(String(Math.max(0, round1(grossValue - round1(tareValue)))))
+    // 風袋の追加・変更・削除では、残量（風袋引き済み）が変わらないよう
+    // 残量欄（容器込みの値）を風袋の差分だけ換算し直す。
+    // （風袋を足しただけで残量が風袋分減ったり、0にしたら増えたりしない）
+    const oldTare = hasTare ? round1(tareValue) : 0
+    const parsed = Number(v)
+    const newTare = v.trim() !== '' && Number.isFinite(parsed) && parsed > 0
+      ? round1(parsed) : 0
+    if (hasGross && newTare !== oldTare) {
+      setRemaining(String(Math.max(0, round1(grossValue + newTare - oldTare))))
     }
     setTare(v)
   }
@@ -3378,19 +3436,63 @@ function FlavorForm({ title, initial, onClose, onSave }: {
     if (!brand.trim() || !name.trim() || tareOver) return
     const rem = hasTare
       ? Math.max(0, round1((Number(remaining) || 0) - round1(tareValue)))
-      : Math.max(0, Number(remaining) || 0)
-    const tareGrams = !tareDisabled && hasTare ? round1(tareValue) : undefined
+      : Math.max(0, round1(Number(remaining) || 0))
+    const tareGrams = hasTare ? round1(tareValue) : undefined
     const containers: Flavor['containers'] = []
-    // 残量0でも風袋がある場合は、次に未開封を開ける容器として残す。
-    if (rem > 0 || !initial || tareGrams != null) {
+    if (initial && initialOpened.length > 0) {
+      // 編集では既存の開封中容器（複数・風袋・ID）を保持し、
+      // 合計残量の差分だけを主容器へ反映する。
+      // 名前だけ直した保存で容器が1つに潰れたり風袋が消えたりしない。
+      const opened = initialOpened.map((c) => ({ ...c }))
+      const delta = round1(rem - openedRemaining(initial))
+      if (delta > 0) {
+        const main = opened.reduce((best, c) =>
+          c.remaining > best.remaining ||
+          (c.remaining === best.remaining && c.tareGrams != null && best.tareGrams == null)
+            ? c : best, opened[0])
+        main.remaining = round1(main.remaining + delta)
+      } else if (delta < 0) {
+        let left = -delta
+        // 風袋なし容器から先に減らし、風袋付き容器の対応を崩しにくくする
+        const order = [...opened].sort((a, b) =>
+          Number(a.tareGrams != null) - Number(b.tareGrams != null))
+        for (const c of order) {
+          if (left <= 0) break
+          const take = Math.min(c.remaining, left)
+          c.remaining = round1(c.remaining - take)
+          left = round1(left - take)
+        }
+      }
+      // 風袋欄の値は、元々風袋があった容器（無ければ主容器）へ反映する。
+      // 他の容器の風袋はそのまま残す。
+      const tareTarget = opened.find((c) => c.id === initialTareContainer?.id)
+        ?? opened.reduce((best, c) => (c.remaining > best.remaining ? c : best), opened[0])
+      if (tareGrams != null) tareTarget.tareGrams = tareGrams
+      else if (initialTareContainer) delete tareTarget.tareGrams
+      // 残量0・風袋なしの空容器だけになった場合は、空容器を残さない
+      // （風袋がある空容器は次に未開封を開ける容器として残す）
+      containers.push(...opened.filter((c) => c.remaining > 0 || c.tareGrams != null))
+    } else if (rem > 0 || tareGrams != null) {
+      // 新規登録・未開封のみの編集。残量0でも風袋がある場合は、
+      // 次に未開封を開ける容器として残す。未開封のみでは空容器を作らない。
       containers.push({
         id: uid(), gramsEach: Math.max(rem, 50), remaining: rem, opened: true,
         ...(tareGrams != null ? { tareGrams } : {}),
       })
     }
-    for (const u of unopened) {
-      for (let i = 0; i < u.count; i++) {
-        containers.push({ id: uid(), gramsEach: u.gramsEach, remaining: u.gramsEach, opened: false })
+    // 未開封が変わっていなければ既存の箱（ID含む）をそのまま残す
+    const initialUnopened = initial ? unopenedSummary(initial) : []
+    const unopenedUnchanged = initial &&
+      initialUnopened.length === unopened.length &&
+      initialUnopened.every((u, i) =>
+        u.gramsEach === unopened[i].gramsEach && u.count === unopened[i].count)
+    if (unopenedUnchanged) {
+      containers.push(...initial.containers.filter((c) => !c.opened))
+    } else {
+      for (const u of unopened) {
+        for (let i = 0; i < u.count; i++) {
+          containers.push({ id: uid(), gramsEach: u.gramsEach, remaining: u.gramsEach, opened: false })
+        }
       }
     }
     onSave({ brand: brand.trim(), name: name.trim(), leaf, containers })
@@ -3483,7 +3585,7 @@ function FlavorForm({ title, initial, onClose, onSave }: {
         id="flavor-tare"
         className="text-input tare-input"
         type="number" inputMode="decimal" placeholder="例: 25"
-        value={tare} disabled={tareDisabled}
+        value={tare}
         onChange={(e) => changeTare(e.target.value)}
         onFocus={(e) => window.setTimeout(() =>
           e.currentTarget.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 250)}
@@ -3494,16 +3596,20 @@ function FlavorForm({ title, initial, onClose, onSave }: {
           {tareOver
             ? `量った値 ${round1(grossValue)}g − 風袋 ${round1(tareValue)}g ＝ ${netRemaining}g になってしまいます。値を確認してください。`
             : `量った値 ${round1(grossValue)}g − 風袋 ${round1(tareValue)}g ＝ 残量 ${netRemaining}g で保存します`}
-          {!tareOver && initial && netRemaining === 0 &&
-            '（開封中容器がなくなるため、風袋は保存されません）'}
+          {!tareOver && netRemaining === 0 &&
+            '（風袋を登録した空の容器として残ります）'}
         </p>
       ) : (
         <p className="muted tare-note">
-          {tareDisabled
-            ? '開封中の残量がないため、風袋は保存されません。'
-            : hasTare
-              ? '上の欄に、容器込みで量った値を入れてください。'
-              : '風袋を入れると、上の欄は容器込みで量った値でOKになります。'}
+          {hasTare
+            ? '上の欄に、容器込みで量った値を入れてください。'
+            : '風袋を入れると、上の欄は容器込みで量った値でOKになります。'}
+        </p>
+      )}
+      {initialOpened.length > 1 && (
+        <p className="muted tare-note">
+          開封中の容器が{initialOpened.length}つあります。残量は合計で表示し、
+          風袋は最初に登録された容器の値です。容器ごとの内訳はそのまま残ります。
         </p>
       )}
 
@@ -3925,8 +4031,14 @@ function RemainingSheet({ flavor, onClose, onSave, onSaveTare }: {
     ? Math.max(0, round1(current + (Number(delta) || 0)))
     : useMeasured
       ? Math.max(0, round1((Number(measured) || 0) - tare))
-      : Math.max(0, Number(direct) || 0)
+      : Math.max(0, round1(Number(direct) || 0))
   const diff = round1(next - current)
+  // 量った値が風袋未満は入力ミスとして保存を止める（黙って0gにしない）
+  const measuredUnderTare = useMeasured && measured.trim() !== '' &&
+    Number.isFinite(Number(measured)) && round1(Number(measured) - tare) < 0
+  // 空容器を選んで残量を入れると、他の容器の分と合わせて総量が増える
+  const otherFilled = opened.some((c) => c.id !== target?.id && c.remaining > 0)
+  const emptyTargetWarning = Boolean(target) && current <= 0 && next > 0 && otherFilled
 
   const adjust = (d: number) => {
     if (mode === 'delta') setDelta(String(round1((Number(delta) || 0) + d)))
@@ -3938,8 +4050,10 @@ function RemainingSheet({ flavor, onClose, onSave, onSaveTare }: {
     if (!target) return
     const v = Number(tareInput)
     if (!Number.isFinite(v) || v < 0) return
-    onSaveTare(target.id, round1(v))
-    setMeasured(String(round1(current + round1(v))))
+    // 風袋0gは未登録として扱う（画面ごとに意味がずれないように）
+    onSaveTare(target.id, v > 0 ? round1(v) : undefined)
+    setMeasured(v > 0 ? String(round1(current + round1(v))) : '')
+    if (v <= 0) setDirect(String(current))
     setTareEditing(false)
   }
 
@@ -3997,6 +4111,15 @@ function RemainingSheet({ flavor, onClose, onSave, onSaveTare }: {
       </div>
 
       <p className="preview">残量 {current}g → {next}g（{diff > 0 ? '+' : ''}{diff}g）になります</p>
+      {measuredUnderTare && (
+        <p className="warn">量った値が容器の重さ（{tare}g）未満です。値を確認してください。</p>
+      )}
+      {emptyTargetWarning && (
+        <p className="warn">他の容器にも残量があります。この空容器に残量を入れると、合計がその分増えます。</p>
+      )}
+      {current <= 0 && next > 0 && unopenedBoxes(flavor).length > 0 && (
+        <p className="warn">未開封ストックがあります。未開封を開けた分なら、先に「未開封を開ける」を使うと二重に増えません。</p>
+      )}
 
       {target && (
         tareEditing ? (
@@ -4040,7 +4163,8 @@ function RemainingSheet({ flavor, onClose, onSave, onSaveTare }: {
         <p className="warn">「使った」で減らした分を、あとでミックス記録でも引くと二重に減ります。記録する場合は理由を「量り直した」にしてください。</p>
       )}
 
-      <button className="primary-btn" onClick={() => onSave(next, reason, target?.id)}>反映する</button>
+      <button className="primary-btn" disabled={measuredUnderTare}
+        onClick={() => onSave(next, reason, target?.id)}>反映する</button>
     </Sheet>
   )
 }
@@ -4988,12 +5112,30 @@ function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
     : item)
   const total = round1(effectiveItems.reduce((s, i) => s + i.grams, 0))
   const ratioOf = (grams: number) => (total > 0 ? round1((grams / total) * 100) : 0)
-  const shortages = remainingMode ? [] : items.map((i) => {
-    const f = state.flavors.find((x) => x.id === i.flavorId)
-    const need = round1(i.grams)
-    const have = f ? openedRemaining(f) : 0
-    return { item: i, flavor: f, need, have, short: need > have }
+  // 編集時は旧記録分が先に戻るので、不足判定にもその分を足す。
+  // 同じフレーバーが複数行ある場合は必要量を合算して判定する。
+  const restoredByFlavor = new Map<string, number>()
+  if (isEdit && template?.deducted) {
+    for (const i of template.items) {
+      restoredByFlavor.set(i.flavorId, round1((restoredByFlavor.get(i.flavorId) ?? 0) + i.grams))
+    }
+  }
+  const needByFlavor = new Map<string, number>()
+  for (const i of items) {
+    needByFlavor.set(i.flavorId, round1((needByFlavor.get(i.flavorId) ?? 0) + i.grams))
+  }
+  const shortages = remainingMode ? [] : [...needByFlavor.entries()].map(([flavorId, need]) => {
+    const f = state.flavors.find((x) => x.id === flavorId)
+    const have = round1((f ? openedRemaining(f) : 0) + (restoredByFlavor.get(flavorId) ?? 0))
+    // 未開封を全部開けても足りるかどうか（足りないのに開封保存すると
+    // 差し引きが切り捨てられ、記録削除で在庫が増えてしまう）
+    const totalHave = round1((f ? totalGrams(f) : 0) + (restoredByFlavor.get(flavorId) ?? 0))
+    return { flavor: f, need, have, totalHave, short: need > have }
   }).filter((x) => x.short)
+  const canOpenShortages = shortages.every((x) => x.need <= x.totalHave)
+  // 「在庫から引いていない」記録の編集では、メモ変更だけで
+  // 勝手に差し引きへ変わらないよう、未差し引きのまま保存する
+  const keepNoDeduct = isEdit && Boolean(template) && !template?.deducted
 
   const canSave = remainingMode
     ? items.length > 0 && total > 0 && rows.every((r) =>
@@ -5044,6 +5186,7 @@ function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
   }
 
   const handleSave = () => {
+    if (keepNoDeduct) { doSave(false); return }
     if (remainingMode || shortages.length === 0) { doSave(true); return }
     setShortageChoice('change')
   }
@@ -5297,13 +5440,20 @@ function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
             {shortages.map((x) => ` ${x.flavor?.name} 必要${x.need}g / 残り${x.have}g`).join('、')}
           </p>
           <div className="col-gap">
-            <button className="secondary-btn" onClick={openShortageBoxes}>未開封を開けて保存</button>
+            {canOpenShortages ? (
+              <button className="secondary-btn" onClick={openShortageBoxes}>未開封を開けて保存</button>
+            ) : (
+              <p className="warn">未開封を全部開けても足りません。使用量を変えるか、在庫から引かずに保存してください。</p>
+            )}
             <button className="secondary-btn" onClick={() => setShortageChoice(null)}>使用量を変える</button>
             <button className="secondary-btn" onClick={() => doSave(false)}>在庫から引かずに記録だけ保存</button>
           </div>
         </div>
       )}
 
+      {keepNoDeduct && (
+        <p className="muted">この記録は在庫から引いていないため、編集しても在庫は変わりません。</p>
+      )}
       <button className="primary-btn" disabled={!canSave} onClick={handleSave}>保存</button>
     </Sheet>
   )
@@ -5326,10 +5476,15 @@ function ShoppingTab({ state, update, onOpen }: {
       return
     }
     update((s) => {
-      const flavors = s.flavors.map((f) => f.id === plan.flavorId ? {
+      // 二重タップ等で同じ予定を2回処理しない。現在の予定の値を正とする
+      const current = s.plans.find((p) => p.id === plan.id)
+      if (!current?.flavorId || !s.flavors.some((f) => f.id === current.flavorId)) return s
+      const quantity = Math.min(100, Math.max(1, Math.floor(current.quantity) || 1))
+      const gramsEach = Math.max(1, current.gramsEach || 1)
+      const flavors = s.flavors.map((f) => f.id === current.flavorId ? {
         ...f, updatedAt: Date.now(),
-        containers: [...f.containers, ...Array.from({ length: plan.quantity }, () => ({
-          id: uid(), gramsEach: plan.gramsEach, remaining: plan.gramsEach, opened: false,
+        containers: [...f.containers, ...Array.from({ length: quantity }, () => ({
+          id: uid(), gramsEach, remaining: gramsEach, opened: false,
         }))],
       } : f)
       return { ...s, flavors, plans: s.plans.filter((p) => p.id !== plan.id) }
@@ -5357,11 +5512,11 @@ function ShoppingTab({ state, update, onOpen }: {
               <span className="plan-edit">
                 <input type="number" className="small-input" value={p.gramsEach} min={1}
                   onChange={(e) => update((s) => ({
-                    ...s, plans: s.plans.map((x) => x.id === p.id ? { ...x, gramsEach: Number(e.target.value) || 1 } : x),
+                    ...s, plans: s.plans.map((x) => x.id === p.id ? { ...x, gramsEach: Math.max(1, Number(e.target.value) || 1) } : x),
                   }))} />g ×
                 <input type="number" className="small-input" value={p.quantity} min={1}
                   onChange={(e) => update((s) => ({
-                    ...s, plans: s.plans.map((x) => x.id === p.id ? { ...x, quantity: Math.max(1, Number(e.target.value) || 1) } : x),
+                    ...s, plans: s.plans.map((x) => x.id === p.id ? { ...x, quantity: Math.min(100, Math.max(1, Math.floor(Number(e.target.value)) || 1)) } : x),
                   }))} />箱
               </span>
             </span>
@@ -5469,15 +5624,37 @@ function ShoppingTab({ state, update, onOpen }: {
           onSave={(data) => {
             const planId = registering.id
             update((s) => {
+              // 二重保存で同じ購入分を2回足さない
+              if (!s.plans.some((p) => p.id === planId)) return s
               // 登録済みの同名フレーバーがあれば、重複させずそちらへ足す
               const key = `${normalizeSearch(data.brand)}|${normalizeSearch(data.name)}`
               const existing = s.flavors.find((f) =>
                 `${normalizeSearch(f.brand)}|${normalizeSearch(f.name)}` === key)
               const flavors = existing
-                ? s.flavors.map((f) => f.id === existing.id ? {
-                    ...f, updatedAt: Date.now(),
-                    containers: [...f.containers, ...data.containers],
-                  } : f)
+                ? s.flavors.map((f) => {
+                    if (f.id !== existing.id) return f
+                    // 開封中分は、風袋のある空容器があればそこへ入れる
+                    // （風袋と中身が別容器に分かれるのを防ぐ）
+                    let containers = [...f.containers]
+                    for (const c of data.containers) {
+                      const emptyTare = c.opened && c.remaining > 0
+                        ? containers.find((x) =>
+                            x.opened && x.remaining <= 0 && x.tareGrams != null)
+                        : undefined
+                      if (emptyTare) {
+                        containers = containers.map((x) => x.id === emptyTare.id
+                          ? { ...x, gramsEach: c.gramsEach, remaining: c.remaining }
+                          : x)
+                      } else {
+                        containers = [...containers, c]
+                      }
+                    }
+                    return {
+                      ...f, updatedAt: Date.now(), containers,
+                      // 買い足したので使い切り終了予定は外す
+                      finishWhenEmpty: undefined,
+                    }
+                  })
                 : [...s.flavors, {
                     id: uid(), ...data, sortOrder: s.flavors.length,
                     createdAt: Date.now(), updatedAt: Date.now(),
@@ -6017,7 +6194,7 @@ function BulkTareSection({ state, update }: { state: AppState; update: Update })
   const overwriteCount = selectedRows.filter((r) => r.tareGrams != null).length
   const deletableCount = overwriteCount
   const tareValue = tareText.trim() === '' ? NaN : Number(tareText)
-  const tareValid = Number.isFinite(tareValue) && tareValue >= 0
+  const tareValid = Number.isFinite(tareValue) && tareValue > 0
 
   const toggle = (id: string) => setSelected((prev) => {
     const next = new Set(prev)
