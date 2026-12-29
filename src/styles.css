@@ -774,8 +774,16 @@ h3 { margin: 24px 0 10px; font-size: 19px; }
   display: flex; flex-direction: column; align-items: center; gap: 2px;
   position: relative;
 }
+/* 棚・記録・買い足しが主入口。設定は一段奥に置き、幅と文字を控えめにする */
+.tab.main { flex: 1.12; }
+.tab.sub {
+  flex: 0.68; font-size: 12px; font-weight: 600; color: #93a8a7;
+  border-left: 1px solid var(--line);
+}
 .tab-icon { display: flex; padding: 3px 16px; border-radius: 999px; transition: background .18s ease; }
 .tab-icon svg { width: 24px; height: 24px; }
+.tab.sub .tab-icon { padding: 3px 10px; }
+.tab.sub .tab-icon svg { width: 20px; height: 20px; }
 .tab.active { color: var(--accent); }
 .tab.active .tab-icon { background: var(--accent-soft); }
 
@@ -965,14 +973,28 @@ div.bulk-legend-note { margin-left: 0; }
 .settings-group-body h3 { margin: 18px 0 10px; font-size: 16px; }
 .settings-group-body .field-label:first-child { margin-top: 2px; }
 
-/* 記録タブ上部のアクション（新規記録＋前回と同じ＋持ち物） */
-.record-actions { display: flex; gap: 10px; align-items: stretch; margin: 16px 0; }
+/* 記録タブの入口は「前回と同じ／新しく作る」の2択。持ち物は下段に控えめに置く */
+.record-actions { display: flex; gap: 10px; align-items: stretch; margin: 10px 0 0; }
 .record-actions .primary-btn { margin: 0; }
-/* 「前回と同じ」があるときは新規記録を1行目にし、2行目に前回と同じ＋持ち物を並べる */
-.record-actions.has-repeat { flex-wrap: wrap; }
-.record-actions.has-repeat .primary-btn { flex: 1 1 100%; }
-.repeat-btn { flex: 1; white-space: nowrap; }
-.belongings-btn { white-space: nowrap; padding-left: 20px; padding-right: 20px; }
+.record-choice {
+  flex: 1; min-height: 66px; padding: 12px 10px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  font-size: 17px; line-height: 1.25; white-space: nowrap;
+}
+.record-choice small { font-size: 12px; font-weight: 600; opacity: .78; }
+.record-subrow { display: flex; justify-content: flex-end; margin: 2px 0 0; }
+.belongings-btn {
+  padding: 7px 4px; color: #52706e; font-size: 14px; white-space: nowrap;
+}
+.section-head { margin: 18px 0 10px; font-size: 17px; }
+
+/* 長い説明は最初に出さず、「詳しく」で開く */
+.more-note { margin: 4px 0 10px; }
+.more-note summary {
+  width: fit-content; cursor: pointer; color: var(--accent);
+  font-size: 14px; font-weight: 700; padding: 4px 2px;
+}
+.more-note .muted { margin: 2px 0 0; line-height: 1.6; }
 
 /* 記録入力中からの所有リスト追加 */
 .add-owned-btn { padding: 0 12px; margin: 6px 2px; color: var(--accent); }

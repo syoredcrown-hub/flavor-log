@@ -1191,13 +1191,15 @@ export default function App() {
         </div>
       )}
 
-      <nav className="tabbar">
+      <nav className="tabbar" aria-label="メイン">
         {([
-          ['stock', '在庫'], ['record', '記録'], ['shopping', '買い足し'], ['settings', '設定'],
+          ['stock', '棚'], ['record', '記録'], ['shopping', '買い足し'], ['settings', '設定'],
         ] as [Tab, string][]).map(([t, label]) => (
           <button
             key={t}
-            className={tab === t && !detail ? 'tab active' : 'tab'}
+            aria-label={t === 'stock' ? '棚（在庫）' : label}
+            aria-current={tab === t && !detail ? 'page' : undefined}
+            className={`tab ${t === 'settings' ? 'sub' : 'main'}${tab === t && !detail ? ' active' : ''}`}
             onClick={() => { setTab(t); setDetailId(null) }}
           ><span className="tab-icon">{TAB_ICONS[t]}</span><span>{label}</span></button>
         ))}
@@ -1419,7 +1421,7 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
         activeFlavors.length === 0 ? (
           <EmptyCard
             title="棚はまだ空っぽです"
-            text="持っているフレーバーを登録すると、タッパーの棚に並んで残量がひと目で分かります。未開封のストックも一緒に登録できます。"
+            text="持っているフレーバーを登録すると、棚に並びます。"
             actionLabel="＋ フレーバーを登録"
             onAction={() => setShowRegister(true)}
           />
@@ -1427,8 +1429,8 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
           <EmptyCard
             title="見つかりませんでした"
             text={query
-              ? `「${query}」に合うフレーバーはありません。検索のことばを変えてみてください。`
-              : 'このメーカーと種類の組み合わせでは、まだフレーバーがありません。絞り込みを外すと全体を見られます。'}
+              ? `「${query}」に合うフレーバーはありません。`
+              : 'この絞り込みでは、まだフレーバーがありません。'}
             actionLabel={!query && (activeBrand || leaf) ? '絞り込みを外す' : undefined}
             onAction={!query && (activeBrand || leaf)
               ? () => { setBrand(''); setLeaf('') }
@@ -4553,9 +4555,35 @@ function RecordTab({ state, update, sort, setSort, canSendStats }: {
 
   return (
     <section>
+      {/* 入口は2択だけを最初に見せる。直近カードと持ち物はその下に置く。 */}
+      <div className={latest ? 'record-actions has-repeat' : 'record-actions'}>
+        {latest && (
+          <button
+            className="secondary-btn record-choice repeat-btn"
+            aria-label={`前回と同じミックスで記録（${latest.items.map((i) => `${i.name} ${fmtNum(i.grams)}g`).join(' / ')}）`}
+            onClick={() => { setEditing(null); setCreating(latest); setShowForm(true) }}
+          >
+            <span>前回と同じ</span>
+            <small>直近のミックスを複製</small>
+          </button>
+        )}
+        <button
+          className="primary-btn record-choice"
+          onClick={() => { setCreating(null); setEditing(null); setShowForm(true) }}
+        >
+          <span>＋ 新しく作る</span>
+          <small>フレーバーを選んで記録</small>
+        </button>
+      </div>
+      <div className="record-subrow">
+        <button className="ghost-btn belongings-btn" onClick={() => setShowBelongings(true)}>
+          持ち物（ハガル・ヒート）›
+        </button>
+      </div>
+
       {recent.length > 0 && (
         <>
-          <h3>直近のミックス</h3>
+          <h3 className="section-head">直近のミックス</h3>
           <div className="recent-row">
             {recent.map((s) => (
               <div key={s.id} className="recent-card">
@@ -4567,24 +4595,6 @@ function RecordTab({ state, update, sort, setSort, canSendStats }: {
           </div>
         </>
       )}
-
-      <div className={latest ? 'record-actions has-repeat' : 'record-actions'}>
-        <button className="primary-btn grow" onClick={() => { setCreating(null); setEditing(null); setShowForm(true) }}>
-          ＋ 新しい記録をつける
-        </button>
-        {latest && (
-          <button
-            className="secondary-btn repeat-btn"
-            aria-label={`前回と同じミックスで記録（${latest.items.map((i) => `${i.name} ${fmtNum(i.grams)}g`).join(' / ')}）`}
-            onClick={() => { setEditing(null); setCreating(latest); setShowForm(true) }}
-          >
-            前回と同じ
-          </button>
-        )}
-        <button className="secondary-btn belongings-btn" onClick={() => setShowBelongings(true)}>
-          持ち物
-        </button>
-      </div>
       {showBelongings && (
         <BelongingsSheet state={state} update={update} onClose={() => setShowBelongings(false)} />
       )}
@@ -4602,7 +4612,7 @@ function RecordTab({ state, update, sort, setSort, canSendStats }: {
       {sessions.length === 0 && (
         <EmptyCard
           title="まだ記録がありません"
-          text="吸ったミックスを記録すると、配合・ヒートマネジメント・ハガルを星評価と一緒に残せます。次に作るときは「もう一度」で再現できます。"
+          text="吸ったミックスを記録すると、次回「もう一度」で再現できます。"
           actionLabel="＋ 記録をつける"
           onAction={() => { setCreating(null); setEditing(null); setShowForm(true) }}
         />
@@ -4792,7 +4802,7 @@ function FlavorPickerSheet({ flavors, addedIds, onClose, onPick }: {
           ))}
         </ul>
       ) : (
-        <p className="muted picker-empty">在庫にフレーバーが登録されていません。先に在庫タブで登録してください。</p>
+        <p className="muted picker-empty">在庫にフレーバーが登録されていません。先に棚タブで登録してください。</p>
       )}
     </Sheet>
   )
@@ -5217,7 +5227,7 @@ function ShoppingTab({ state, update, onOpen }: {
       {state.plans.length === 0 && (
         <EmptyCard
           title="購入予定はありません"
-          text="フレーバーの詳細や下の「残りわずか候補」から買い足しを、まだ持っていないものは上のボタンから「欲しい」として入れられます。"
+          text="買い足しと欲しいものを、ここにまとめられます。"
         />
       )}
       <ul className="plan-list">
@@ -5249,7 +5259,7 @@ function ShoppingTab({ state, update, onOpen }: {
       {low.length === 0 && (
         <EmptyCard
           title="残りわずかのフレーバーはありません"
-          text={`開封中と未開封を合わせた総量が${state.settings.lowStockThreshold}g以下のフレーバーが、ここに候補として出ます。`}
+          text={`総量が${state.settings.lowStockThreshold}g以下になると、ここに出ます。`}
         />
       )}
       <ul className="flavor-list">
@@ -5291,9 +5301,7 @@ function ShoppingTab({ state, update, onOpen }: {
       {finishers.length > 0 && (
         <>
           <h3>使い切り終了予定</h3>
-          <p className="muted shopping-note">
-            買い足さずに使い切る予定です。残量が0になると容器ごと終了して在庫から消えます。
-          </p>
+          <p className="muted shopping-note">残量が0になると、棚から消えます。</p>
           <ul className="flavor-list">
             {finishers.map((f) => (
               <li key={f.id} className="flavor-row">
@@ -5426,7 +5434,7 @@ function WantFlavorSheet({ state, update, onClose }: {
         onChange={(e) => setQuery(e.target.value)}
       />
       {!query.trim() && (
-        <p className="muted suggest-note">カタログから選んで、欲しいものとして購入予定に入れられます。内容量と箱数はあとで変えられます。</p>
+        <p className="muted suggest-note">カタログから選んで追加できます。</p>
       )}
       {query.trim() && catalog.length === 0 && <p className="muted suggest-note">カタログを読み込み中…</p>}
       {query.trim() && catalog.length > 0 && results.length === 0 && (
@@ -6077,9 +6085,7 @@ function BelongingsSheet({ state, update, onClose }: {
 }) {
   return (
     <Sheet title="持ち物" onClose={onClose}>
-      <p className="muted">
-        持っているハガルとヒートマネジメントを登録しておくと、記録のときに選べます。
-      </p>
+      <p className="muted">登録しておくと、記録のときに選べます。</p>
       <OwnedManager kind="hagal" state={state} update={update} />
       <OwnedManager kind="heat" state={state} update={update} />
     </Sheet>
@@ -6106,7 +6112,7 @@ function SettingsTab({
 
   return (
     <section>
-      <SettingsGroup id="display" title="表示" defaultOpen>
+      <SettingsGroup id="display" title="表示">
         <label className="field-label">残りわずかの基準</label>
         <div className="row-gap">
           <NumberSetting value={state.settings.lowStockThreshold} min={0}
@@ -6143,11 +6149,16 @@ function SettingsTab({
           <span className="toggle-track" aria-hidden="true"><span className="toggle-thumb" /></span>
         </label>
         <p className="muted">
-          ONにすると、ミックス記録を保存したときに、記録したフレーバー名・ブランド・
-          使用量・評価だけを匿名で集計用に送ります。名前やメールアドレスは送りません。
-          集計結果は管理者だけが見て、他の利用者には表示されません。
-          {demoMode && 'デモモードでは送信されません。'}
+          ONにすると、フレーバー名・ブランド・使用量・評価だけを匿名で送ります。
         </p>
+        <details className="more-note">
+          <summary>詳しく</summary>
+          <p className="muted">
+            ミックス記録を保存したときに送ります。名前やメールアドレスは送りません。
+            集計結果は管理者だけが見て、他の利用者には表示されません。
+            {demoMode && 'デモモードでは送信されません。'}
+          </p>
+        </details>
         <button className="secondary-btn" disabled={demoMode || !userId}
           onClick={() => setShowStats(true)}>
           集計を見る（管理者のみ）
@@ -6268,7 +6279,11 @@ function OwnedManager({ kind, state, update }: {
   return (
     <div>
       <h3>{ownedLabel}</h3>
-      <p className="muted">自分の{shortLabel}を登録しておくと、記録のときにこの一覧から選べます。名前はあとから「編集」で変えられます（過去の記録の名前はそのまま残ります）。</p>
+      <p className="muted">記録のときに選べます。名前は「編集」で変えられます。</p>
+      <details className="more-note">
+        <summary>詳しく</summary>
+        <p className="muted">名前を変えても、過去の記録に保存された名前はそのまま残ります。</p>
+      </details>
       <button className="ghost-btn bowl-pick-btn" onClick={() => setShowPicker(true)}>
         {pickLabel}から追加
       </button>
