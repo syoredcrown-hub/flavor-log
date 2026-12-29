@@ -29,7 +29,7 @@ export interface Flavor {
   leaf: Leaf
   containers: Container[]
   finished?: boolean
-  // 買い足さず、残りを使い切ったら容器ごと終了する予定。
+  // 買い足さず、残りを使い切ったら終了する予定。風袋付き容器は次回用に残す。
   // 旧データには無いので optional。総量が0になった時点で finished になる。
   finishWhenEmpty?: boolean
   sortOrder: number

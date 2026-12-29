@@ -189,10 +189,66 @@ function mergeSplitTareContainer(f: Flavor): Flavor {
   }
 }
 
+// 使い切り終了後も次回使えるよう、風袋を登録した容器だけは
+// 残量0の空容器として残す。風袋未登録の容器は従来通り終了時に消す。
+function retainedTareContainers(f: Flavor): Flavor['containers'] {
+  return f.containers
+    .filter((c) => c.opened && c.tareGrams != null && c.tareGrams > 0)
+    .map((c) => c.remaining === 0 ? c : { ...c, remaining: 0 })
+}
+
+// 再登録・購入済み登録で入ってきた容器を既存フレーバーへ合流させる。
+// 開封中の中身は、使い切り終了後に残した風袋付き空容器へ入れ、
+// 風袋と中身が別容器に分かれないようにする。
+function mergeRegisteredFlavor(
+  existing: Flavor,
+  data: Pick<Flavor, 'brand' | 'name' | 'leaf' | 'containers'>,
+): Flavor {
+  let containers = [...existing.containers]
+  for (const incoming of data.containers) {
+    const emptyTare = incoming.opened &&
+      (incoming.remaining > 0 || incoming.tareGrams != null)
+      ? containers.find((c) =>
+          c.opened && c.remaining <= 0 && c.tareGrams != null && c.tareGrams > 0)
+      : undefined
+    if (emptyTare && incoming.remaining > 0) {
+      containers = containers.map((c) => c.id === emptyTare.id
+        ? {
+            ...c,
+            gramsEach: incoming.gramsEach,
+            remaining: incoming.remaining,
+            // 登録時に風袋も入力されていたら、その値を正として更新する
+            ...(incoming.tareGrams != null ? { tareGrams: incoming.tareGrams } : {}),
+          }
+        : c)
+    } else if (emptyTare && incoming.tareGrams != null) {
+      // 中身なしで風袋だけ再登録された場合は、既存の空容器を更新する
+      containers = containers.map((c) => c.id === emptyTare.id
+        ? { ...c, tareGrams: incoming.tareGrams }
+        : c)
+    } else {
+      containers = [...containers, incoming]
+    }
+  }
+  // 明示的に再登録されたものは、残量・未開封がまだ0でも棚へ戻す
+  // （新規登録で残量0のフレーバーが棚に出るのと同じ扱い）。
+  return {
+    ...existing,
+    brand: data.brand,
+    name: data.name,
+    leaf: data.leaf,
+    containers,
+    finished: false,
+    finishWhenEmpty: undefined,
+    updatedAt: Date.now(),
+  }
+}
+
 // 状態の整合を取る共通処理。どの操作（記録・残量変更・音声・取り込み等）で
 // 残量が変わっても、使い切り終了予定の扱いがぶれないようにする。
-// - 使い切り予定で総量（開封中＋未開封）が0になったら、容器ごと終了済みにする
-//   （containers を空にし、finished=true。在庫一覧・棚からは消える）
+// - 使い切り予定で総量（開封中＋未開封）が0になったら終了済みにする
+//   （finished=trueで在庫一覧・棚からは消える。風袋付き容器だけは
+//    次回再登録・開封時に使えるよう残量0の空容器として残す）
 // - 終了済みでも在庫が戻ったら（記録削除で戻る等）終了を取り消す
 // - 購入予定に入っているフレーバーは買い足す意思表示なので、使い切り予定を外す
 // - 終了済みフレーバーの購入予定は残さない
@@ -201,12 +257,19 @@ function normalizeState(s: AppState): AppState {
   const flavors = s.flavors.map((f) => {
     const total = totalGrams(f)
     if (f.finishWhenEmpty && total <= 0) {
-      return { ...f, finished: true, finishWhenEmpty: undefined, containers: [] }
+      return {
+        ...f, finished: true, finishWhenEmpty: undefined,
+        containers: retainedTareContainers(f),
+      }
     }
     if (f.finished && total <= 0) {
-      return f.containers.length === 0 && !f.finishWhenEmpty
+      const containers = retainedTareContainers(f)
+      const unchanged = !f.finishWhenEmpty &&
+        containers.length === f.containers.length &&
+        containers.every((c, i) => c === f.containers[i])
+      return unchanged
         ? f
-        : { ...f, finishWhenEmpty: undefined, containers: [] }
+        : { ...f, finishWhenEmpty: undefined, containers }
     }
     if (f.finished && total > 0) {
       return { ...f, finished: false }
@@ -1519,7 +1582,7 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
             <li>タッパーの真ん中がブランドとフレーバー名、右下の数字が開封中の残量（g）です。</li>
             <li><span className="help-badge">未開封2</span>右上のバッジは、まだ開けていない箱の数です。</li>
             <li><span className="help-low">残り少</span>オレンジの枠と「残り少」は、開封中＋未開封の総量が基準以下（設定で変更可）という意味です。</li>
-            <li><span className="help-finish">使い切り予定</span>買い足さずに使い切る予定のフレーバーです。残量が0になるとタッパーごと終了して棚から消えます。</li>
+            <li><span className="help-finish">使い切り予定</span>買い足さずに使い切る予定のフレーバーです。残量が0になると棚から消えます。容器の重さ（風袋）は次回用に残ります。</li>
             <li>タッパーをタップすると、残量の変更・未開封を開ける・編集ができます。</li>
           </ul>
           <button className="primary-btn" onClick={() => setShowHelp(false)}>閉じる</button>
@@ -1607,13 +1670,33 @@ function StockTab({ state, update, view, setView, sort, setSort, brand, setBrand
           title="フレーバーを登録"
           onClose={() => setShowRegister(false)}
           onSave={(data) => {
-            update((s) => ({
-              ...s,
-              flavors: [...s.flavors, {
-                id: uid(), ...data, sortOrder: s.flavors.length,
-                createdAt: Date.now(), updatedAt: Date.now(),
-              }],
-            }), '登録しました')
+            update((s) => {
+              // 使い切り終了した同名フレーバーがあれば、新規に分裂させず
+              // そのフレーバーへ戻す。残しておいた風袋付き空容器があれば
+              // 開封中の中身はそこへ入り、未開封はそのまま追加される。
+              const key = `${normalizeSearch(data.brand)}|${normalizeSearch(data.name)}`
+              const finishedMatches = s.flavors.filter((f) =>
+                f.finished &&
+                `${normalizeSearch(f.brand)}|${normalizeSearch(f.name)}` === key)
+              const existing = finishedMatches.find((f) =>
+                f.containers.some((c) =>
+                  c.opened && c.remaining <= 0 && c.tareGrams != null && c.tareGrams > 0))
+                ?? finishedMatches[0]
+              if (existing) {
+                return {
+                  ...s,
+                  flavors: s.flavors.map((f) =>
+                    f.id === existing.id ? mergeRegisteredFlavor(f, data) : f),
+                }
+              }
+              return {
+                ...s,
+                flavors: [...s.flavors, {
+                  id: uid(), ...data, sortOrder: s.flavors.length,
+                  createdAt: Date.now(), updatedAt: Date.now(),
+                }],
+              }
+            }, '登録しました', true)
             setShowRegister(false)
           }}
         />
@@ -2131,6 +2214,8 @@ function VoiceStockSheet({ state, update, onClose }: {
   const [applied, setApplied] = useState<{
     flavorId: string
     containers: Flavor['containers']
+    finished?: boolean
+    finishWhenEmpty?: boolean
     historyId: string
     label: string
   } | null>(null)
@@ -2255,6 +2340,8 @@ function VoiceStockSheet({ state, update, onClose }: {
     setApplied({
       flavorId: flavor.id,
       containers: flavor.containers,
+      finished: flavor.finished,
+      finishWhenEmpty: flavor.finishWhenEmpty,
       historyId,
       label: `${flavor.brand} ${flavor.name} の残量を ${newRemaining}g にしました`,
     })
@@ -2285,7 +2372,14 @@ function VoiceStockSheet({ state, update, onClose }: {
       ...s,
       flavors: s.flavors.map((f) =>
         f.id === applied.flavorId
-          ? { ...f, containers: applied.containers, updatedAt: Date.now() }
+          ? {
+              ...f,
+              containers: applied.containers,
+              // 音声調整で使い切り終了した場合も、予定ごと元に戻す
+              finished: applied.finished,
+              finishWhenEmpty: applied.finishWhenEmpty,
+              updatedAt: Date.now(),
+            }
           : f),
       history: s.history.filter((h) => h.id !== applied.historyId),
     }), '元に戻しました')
@@ -3108,22 +3202,36 @@ function BulkRegisterSheet({ state, update, onClose }: {
       groups.set(key, ex)
     }
     const existing = new Map(state.flavors.map(
-      (f) => [`${normalizeSearch(f.brand)}\n${normalizeSearch(f.name)}`, f.id]))
-    const items = [...groups.entries()].map(([key, v]) => ({
-      ...v, key, existingId: existing.get(key) ?? null,
-    }))
+      (f) => [`${normalizeSearch(f.brand)}\n${normalizeSearch(f.name)}`, f]))
+    const items = [...groups.entries()].map(([key, v]) => {
+      const found = existing.get(key)
+      return {
+        ...v, key,
+        existingId: found?.id ?? null,
+        existingFinished: found?.finished ?? false,
+      }
+    })
     const fresh = items.filter((i) => !i.existingId)
-    const additions = items.filter((i) => i.existingId && i.unopened.length > 0)
+    // 終了済みへの開封中指定はスキップせず再登録として扱い、
+    // 残しておいた風袋付き空容器をそのまま開封中容器として使う。
+    const additions = items.filter((i) =>
+      i.existingId && (i.unopened.length > 0 || (i.existingFinished && i.openedCount > 0)))
+    const revivalCount = additions.filter((i) => i.existingFinished).length
     // 登録済みで未開封指定のない行（開封中として書かれた分）はスキップ
-    const skipCount = items.filter((i) => i.existingId && i.openedCount > 0).length
+    const skipCount = items.filter((i) =>
+      i.existingId && !i.existingFinished && i.openedCount > 0).length
     const unopenedBoxes = items.reduce((s, i) => s + i.unopened.length, 0)
     const matchedCount = items.filter((i) => i.matched).length
-    return { items, fresh, additions, skipCount, unopenedBoxes, invalid, matchedCount }
+    return {
+      items, fresh, additions, revivalCount, skipCount,
+      unopenedBoxes, invalid, matchedCount,
+    }
   }, [text, state.flavors, catalog])
 
   const save = () => {
-    const { fresh, additions, skipCount, unopenedBoxes, invalid } = parsed
+    const { fresh, additions, revivalCount, skipCount, unopenedBoxes, invalid } = parsed
     const notes: string[] = []
+    if (revivalCount > 0) notes.push(`終了済み${revivalCount}件を再登録`)
     if (unopenedBoxes > 0) notes.push(`未開封${unopenedBoxes}箱を追加`)
     if (skipCount > 0) notes.push(`登録済み${skipCount}件はスキップ`)
     if (invalid > 0) notes.push(`読み取れない${invalid}行はスキップ`)
@@ -3134,15 +3242,35 @@ function BulkRegisterSheet({ state, update, onClose }: {
     update((s) => {
       if (!didSomething) return s
       const now = Date.now()
-      const addById = new Map(additions.map((i) => [i.existingId!, i.unopened]))
+      const addById = new Map(additions.map((i) => [i.existingId!, i]))
       const flavors = s.flavors.map((f) => {
-        const boxes = addById.get(f.id)
-        if (!boxes) return f
+        const addition = addById.get(f.id)
+        if (!addition) return f
+        const containers = [
+          ...f.containers,
+          ...addition.unopened.map((g) => ({
+            id: uid(), gramsEach: g, remaining: g, opened: false,
+          })),
+        ]
+        if (!f.finished) {
+          return { ...f, containers, updatedAt: now }
+        }
+        // 終了済みの再登録。風袋付き空容器が残っていればそれを開封中容器として使い、
+        // 足りない分だけ空容器を足す（風袋と中身を分けない）。
+        const openedCount = containers.filter((c) => c.opened).length
+        const missingOpened = Math.max(0, addition.openedCount - openedCount)
         return {
           ...f,
+          brand: addition.brand,
+          name: addition.name,
+          leaf: addition.leaf,
+          finished: false,
+          finishWhenEmpty: undefined,
           containers: [
-            ...f.containers,
-            ...boxes.map((g) => ({ id: uid(), gramsEach: g, remaining: g, opened: false })),
+            ...containers,
+            ...Array.from({ length: missingOpened }, () => ({
+              id: uid(), gramsEach: 50, remaining: 0, opened: true,
+            })),
           ],
           updatedAt: now,
         }
@@ -3257,7 +3385,11 @@ function BulkRegisterSheet({ state, update, onClose }: {
                   <span className="muted"> ← {i.source}</span>
                 )}
                 {!i.matched && <span className="muted">（そのまま登録）</span>}
-                {i.existingId && <span className="muted">（登録済み）</span>}
+                {i.existingId && (
+                  <span className="muted">
+                    {i.existingFinished ? '（終了済み・再登録）' : '（登録済み）'}
+                  </span>
+                )}
               </span>
             </li>
           ))}
@@ -3267,6 +3399,7 @@ function BulkRegisterSheet({ state, update, onClose }: {
         <p className="muted">
           新規{parsed.fresh.length}件を登録します
           {catalog && `（カタログ一致${parsed.matchedCount}件）`}
+          {parsed.revivalCount > 0 && `（終了済み${parsed.revivalCount}件を再登録）`}
           {parsed.unopenedBoxes > 0 && `（未開封${parsed.unopenedBoxes}箱を追加）`}
           {parsed.skipCount > 0 && `（登録済み${parsed.skipCount}件はスキップ）`}
           {parsed.invalid > 0 && `（読み取れない${parsed.invalid}行はスキップ）`}
@@ -3715,7 +3848,7 @@ function markFinishWhenEmpty(update: Update, flavor: Flavor, hasPlan: boolean) {
   const unopened = unopenedBoxes(flavor).length
   const notes: string[] = []
   if (unopened > 0) {
-    notes.push(`未開封が${unopened}箱あります。未開封も含めて使い切ったら、容器ごと終了します。`)
+    notes.push(`未開封が${unopened}箱あります。未開封も含めて使い切ったら終了し、棚から消えます。`)
   }
   if (hasPlan) notes.push('購入予定からは外します。')
   if (notes.length > 0 &&
@@ -3796,7 +3929,7 @@ function FlavorDetail({ flavor, state, update, canSendStats, onBack }: {
         {flavor.finishWhenEmpty && (
           <div>
             <span className="finish-chip">使い切り予定</span>
-            <span className="muted"> 買い足し候補には出ません。残量が0になると容器ごと終了します。</span>
+            <span className="muted"> 買い足し候補には出ません。残量が0になると棚から消えます。風袋は次回用に残ります。</span>
           </div>
         )}
         {flavor.finished && (
@@ -5631,30 +5764,8 @@ function ShoppingTab({ state, update, onOpen }: {
               const existing = s.flavors.find((f) =>
                 `${normalizeSearch(f.brand)}|${normalizeSearch(f.name)}` === key)
               const flavors = existing
-                ? s.flavors.map((f) => {
-                    if (f.id !== existing.id) return f
-                    // 開封中分は、風袋のある空容器があればそこへ入れる
-                    // （風袋と中身が別容器に分かれるのを防ぐ）
-                    let containers = [...f.containers]
-                    for (const c of data.containers) {
-                      const emptyTare = c.opened && c.remaining > 0
-                        ? containers.find((x) =>
-                            x.opened && x.remaining <= 0 && x.tareGrams != null)
-                        : undefined
-                      if (emptyTare) {
-                        containers = containers.map((x) => x.id === emptyTare.id
-                          ? { ...x, gramsEach: c.gramsEach, remaining: c.remaining }
-                          : x)
-                      } else {
-                        containers = [...containers, c]
-                      }
-                    }
-                    return {
-                      ...f, updatedAt: Date.now(), containers,
-                      // 買い足したので使い切り終了予定は外す
-                      finishWhenEmpty: undefined,
-                    }
-                  })
+                ? s.flavors.map((f) =>
+                    f.id === existing.id ? mergeRegisteredFlavor(f, data) : f)
                 : [...s.flavors, {
                     id: uid(), ...data, sortOrder: s.flavors.length,
                     createdAt: Date.now(), updatedAt: Date.now(),
