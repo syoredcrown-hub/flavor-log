@@ -433,7 +433,10 @@ function Sheet({ title, onClose, children }: { title: string; onClose: () => voi
       const height = Math.min(vv.height, innerHeight)
       // backdrop の下端が画面下端より下に行かないように offsetTop を抑える
       const offsetTop = Math.min(Math.max(0, vv.offsetTop), Math.max(0, innerHeight - height))
-      setViewport({ height, offsetTop })
+      setViewport((prev) =>
+        prev?.height === height && prev.offsetTop === offsetTop
+          ? prev
+          : { height, offsetTop })
     }
     update()
     vv.addEventListener('resize', update)
@@ -4461,12 +4464,22 @@ function PresetPicker({ label, kind, value, state, update, onChange }: {
   const [newName, setNewName] = useState('')
   const [showCatalogPicker, setShowCatalogPicker] = useState(false)
   const [showOther, setShowOther] = useState(false)
-  const all = sortedPresets(state, kind)
+  // 使用回数の集計は全記録を走査するため、記録・候補が変わったときだけ行う
+  // （記録シートでgを入力するたびに再集計しない）。
+  const all = useMemo(
+    () => sortedPresets(state, kind),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [state.sessions, state.presets, kind],
+  )
   const filtered = all.filter((p) => kanaFold(p.name).includes(kanaFold(query)))
   const shown = expanded || query ? filtered : filtered.slice(0, 8)
 
   // 所有リスト（持っているハガル／ヒートマネジメント）を主候補にする
-  const owned = sortedOwned(state, kind)
+  const owned = useMemo(
+    () => sortedOwned(state, kind),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [state.sessions, state.settings, kind],
+  )
   const ownedLabel = kind === 'hagal' ? '持っているハガル' : '持っているヒートマネジメント'
   const shortLabel = kind === 'hagal' ? 'ハガル' : 'ヒートマネジメント'
   const hasOwned = owned.length > 0
@@ -4899,19 +4912,28 @@ function RecordTab({ state, update, sort, setSort, canSendStats }: {
   const [showBelongings, setShowBelongings] = useState(false)
   const [query, setQuery] = useState('')
 
+  // 検索用テキストは記録が変わったときだけ作り、入力のたびに全記録を
+  // 文字列化・かな変換し直さない。
+  const sessionSearchTexts = useMemo(
+    () => state.sessions.map((s) =>
+      kanaFold(`${s.items.map((i) => `${i.brand} ${i.name}`).join(' ')} ${s.heat} ${s.hagal} ${s.memo}`)),
+    [state.sessions],
+  )
   const sessions = useMemo(() => {
     const q = kanaFold(query)
-    const list = state.sessions.filter((s) =>
-      !q || kanaFold(`${s.items.map((i) => `${i.brand} ${i.name}`).join(' ')} ${s.heat} ${s.hagal} ${s.memo}`).includes(q))
+    const list = state.sessions.filter((_, i) => !q || sessionSearchTexts[i].includes(q))
     const sorted = [...list]
     if (sort === 'new') sorted.sort((a, b) => b.createdAt - a.createdAt)
     if (sort === 'old') sorted.sort((a, b) => a.createdAt - b.createdAt)
     if (sort === 'starDesc') sorted.sort((a, b) => (b.rating || -1) - (a.rating || -1) || b.createdAt - a.createdAt)
     if (sort === 'starAsc') sorted.sort((a, b) => (a.rating || 99) - (b.rating || 99) || b.createdAt - a.createdAt)
     return sorted
-  }, [state.sessions, sort, query])
+  }, [state.sessions, sessionSearchTexts, sort, query])
 
-  const recent = [...state.sessions].sort((a, b) => b.createdAt - a.createdAt).slice(0, 3)
+  const recent = useMemo(
+    () => [...state.sessions].sort((a, b) => b.createdAt - a.createdAt).slice(0, 3),
+    [state.sessions],
+  )
   // 「前回と同じ」は直近1件をテンプレートとして複製する（既存の「もう一度」と同じ経路）。
   // 直近カードは直近3件から選ぶ用、こちらは入口からワンタップで前回を再現する用。
   const latest = recent[0]
@@ -5082,13 +5104,18 @@ function FlavorPickerSheet({ flavors, addedIds, onClose, onPick }: {
   const q = query.trim().toLowerCase()
 
   const brands = useMemo(() => {
-    const counts = new Map<string, number>()
-    for (const f of flavors) counts.set(f.brand, (counts.get(f.brand) ?? 0) + 1)
+    const counts = new Map<string, { count: number; added: number }>()
+    for (const f of flavors) {
+      const cur = counts.get(f.brand) ?? { count: 0, added: 0 }
+      cur.count += 1
+      if (addedIds.has(f.id)) cur.added += 1
+      counts.set(f.brand, cur)
+    }
     return [...counts.entries()]
-      .map(([name, count]) => ({
+      .map(([name, { count, added }]) => ({
         name,
         count,
-        allAdded: flavors.filter((f) => f.brand === name).every((f) => addedIds.has(f.id)),
+        allAdded: added === count,
       }))
       .sort((a, b) => a.name.localeCompare(b.name))
   }, [flavors, addedIds])
@@ -5116,18 +5143,19 @@ function FlavorPickerSheet({ flavors, addedIds, onClose, onPick }: {
     )
   }
 
-  // 表示するフレーバー一覧（メーカー選択中はそのメーカー内、検索中は全メーカー横断）
-  const listedFlavors = brand
-    ? flavors
-        .filter((f) => f.brand === brand && matchesFlavorQuery(query, f.brand, f.name))
-        .sort((a, b) => flavorSearchRank(query, a.brand, a.name) - flavorSearchRank(query, b.brand, b.name)
-          || a.name.localeCompare(b.name))
-    : q
-      ? flavors
-          .filter((f) => matchesFlavorQuery(query, f.brand, f.name))
-          .sort((a, b) => flavorSearchRank(query, a.brand, a.name) - flavorSearchRank(query, b.brand, b.name)
-            || a.brand.localeCompare(b.brand) || a.name.localeCompare(b.name))
-      : null
+  // 表示するフレーバー一覧（メーカー選択中はそのメーカー内、検索中は全メーカー横断）。
+  // 順位は1件につき1回だけ計算し、並び替えの比較のたびに再計算しない。
+  const listedFlavors = useMemo(() => {
+    if (!brand && !q) return null
+    return flavors
+      .filter((f) => !brand || f.brand === brand)
+      .map((f) => ({ f, rank: flavorSearchRank(query, f.brand, f.name) }))
+      .filter((x) => x.rank !== Infinity)
+      .sort((a, b) => a.rank - b.rank
+        || (brand ? 0 : a.f.brand.localeCompare(b.f.brand))
+        || a.f.name.localeCompare(b.f.name))
+      .map((x) => x.f)
+  }, [flavors, brand, q, query])
 
   return (
     <Sheet title="フレーバーを追加" onClose={onClose}>

@@ -262,36 +262,72 @@ function editDistance(a: string, b: string, limit: number): number {
 // 大文字小文字・空白・記号のゆらぎは normalizeSearch で吸収し、
 // 日本語は search.ts の読み・通称辞書（flavorSearchRank / brandSearchRank）で当てる。
 // 通常の照合で当たらなかった場合だけ、1〜2文字の誤読を編集距離で寄せる。
+// カタログはブランドごとにまとまっているため、照合のたびに全銘柄へ
+// ブランド判定を繰り返さず、ブランド単位の索引を再利用する。
+// 同点時の優先順位が従来と変わらないよう、元の並び順も保持する。
+interface CatalogBrandGroup {
+  brand: string
+  entries: { entry: CatalogEntry; index: number }[]
+}
+const catalogBrandGroupsCache = new WeakMap<CatalogEntry[], CatalogBrandGroup[]>()
+
+function catalogBrandGroups(catalog: CatalogEntry[]): CatalogBrandGroup[] {
+  let groups = catalogBrandGroupsCache.get(catalog)
+  if (groups) return groups
+  const byBrand = new Map<string, CatalogBrandGroup>()
+  catalog.forEach((entry, index) => {
+    let group = byBrand.get(entry.brand)
+    if (!group) {
+      group = { brand: entry.brand, entries: [] }
+      byBrand.set(entry.brand, group)
+    }
+    group.entries.push({ entry, index })
+  })
+  groups = [...byBrand.values()]
+  catalogBrandGroupsCache.set(catalog, groups)
+  return groups
+}
+
 export function matchCatalog(catalog: CatalogEntry[], brand: string, name: string): CatalogEntry | null {
   let best: CatalogEntry | null = null
   let bestScore = Infinity
-  for (const entry of catalog) {
-    const brandRank = brandSearchRank(brand, entry.brand)
+  let bestIndex = Infinity
+  for (const group of catalogBrandGroups(catalog)) {
+    const brandRank = brandSearchRank(brand, group.brand)
     if (brandRank > 3) continue
-    const flavorRank = flavorSearchRank(name, entry.brand, entry.name)
-    if (flavorRank > 4) continue
-    // 同点なら名前が短い方（Mint 入力で Lemon Mint より Mint を優先する等）
-    const score = brandRank * 10 + flavorRank + entry.name.length / 1000
-    if (score < bestScore) { bestScore = score; best = entry }
+    for (const { entry, index } of group.entries) {
+      const flavorRank = flavorSearchRank(name, entry.brand, entry.name)
+      if (flavorRank > 4) continue
+      // 同点なら名前が短い方（Mint 入力で Lemon Mint より Mint を優先する等）
+      const score = brandRank * 10 + flavorRank + entry.name.length / 1000
+      if (score < bestScore || (score === bestScore && index < bestIndex)) {
+        bestScore = score; bestIndex = index; best = entry
+      }
+    }
   }
   if (best) return best
 
   const query = normalizeSearch(name)
   if (query.length < 5 || !/^[a-z0-9]+$/.test(query)) return null
   const limit = query.length >= 8 ? 2 : 1
-  const candidates: { entry: CatalogEntry; distance: number; brandRank: number }[] = []
-  for (const entry of catalog) {
-    const brandRank = brandSearchRank(brand, entry.brand)
+  const candidates: {
+    entry: CatalogEntry; distance: number; brandRank: number; index: number
+  }[] = []
+  for (const group of catalogBrandGroups(catalog)) {
+    const brandRank = brandSearchRank(brand, group.brand)
     if (brandRank > 2) continue
-    const target = normalizeSearch(entry.name)
-    if (!/^[a-z0-9]+$/.test(target)) continue
-    const distance = editDistance(query, target, limit)
-    if (distance <= limit) candidates.push({ entry, distance, brandRank })
+    for (const { entry, index } of group.entries) {
+      const target = normalizeSearch(entry.name)
+      if (!/^[a-z0-9]+$/.test(target)) continue
+      const distance = editDistance(query, target, limit)
+      if (distance <= limit) candidates.push({ entry, distance, brandRank, index })
+    }
   }
   candidates.sort((x, y) =>
     x.distance - y.distance ||
     x.brandRank - y.brandRank ||
-    x.entry.name.length - y.entry.name.length)
+    x.entry.name.length - y.entry.name.length ||
+    x.index - y.index)
   const top = candidates[0]
   if (!top) return null
   // 同じ近さで別フレーバーが並ぶ場合は誤って寄せない

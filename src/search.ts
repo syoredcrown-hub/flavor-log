@@ -10,13 +10,27 @@ const SMALL_KANA: Record<string, string> = {
 ヵ: 'カ', ヶ: 'ケ', ヰ: 'イ', ヱ: 'エ', ヂ: 'ジ', ヅ: 'ズ',
 }
 
+// カタログ検索では同じ検索語・ブランド名・フレーバー名を何千回も
+// 正規化するため、短い文字列だけ結果を覚えておく。
+const normalizeSearchCache = new Map<string, string>()
+
 export function normalizeSearch(s: string): string {
-return s
+const cacheable = s.length <= 64
+if (cacheable) {
+const cached = normalizeSearchCache.get(s)
+if (cached !== undefined) return cached
+}
+const normalized = s
 .normalize('NFKC')
 .toLowerCase()
 .replace(/[ぁ-ん]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0x60))
 .replace(/[ァィゥェォャュョッヮヵヶヰヱヂヅ]/g, (c) => SMALL_KANA[c]?? c)
 .replace(/[\s\-_・･.。!！?？'’"“”()（）[\]+＋/／&＆:：;；,、~〜ー―‐-]/g, '')
+if (cacheable) {
+if (normalizeSearchCache.size >= 8192) normalizeSearchCache.clear()
+normalizeSearchCache.set(s, normalized)
+}
+return normalized
 }
 
 // ---- ブランドのカタカナ読み・通称辞書 ----
@@ -352,6 +366,18 @@ READING_TO_WORDS.set(key, list)
 }
 }
 const READINGS_BY_LENGTH = [...READING_TO_WORDS.keys()].sort((a, b) => b.length - a.length)
+// 複合クエリの分割で全読みを毎回走査しないよう、先頭文字で引けるようにする。
+// 各グループ内は長い順のままなので、分割結果は従来と変わらない。
+const READINGS_BY_FIRST_CHAR = new Map<string, string[]>()
+for (const reading of READINGS_BY_LENGTH) {
+const first = reading[0]
+const list = READINGS_BY_FIRST_CHAR.get(first) ?? []
+list.push(reading)
+READINGS_BY_FIRST_CHAR.set(first, list)
+}
+const WORD_READINGS_NORM = new Map(
+Object.entries(WORD_READINGS).map(([word, readings]) => [word, readings.map(normalizeSearch)]),
+)
 
 const BRAND_READINGS_NORM = new Map(Object.entries(BRAND_READINGS).map(([k, v]) => [normalizeSearch(k), v.map(normalizeSearch)]))
 const brandReadingsCache = new Map<string, string[]>()
@@ -666,11 +692,15 @@ export function voiceBrandReadings(brand: string): string[] {
 
 // フレーバー名を単語ごとに日本語読みへ置き換えたキー群を作る。
 // 例: "Lemon Mint" → ["レモンミント", "レモン", "ミント"]
+const nameReadingKeysCache = new Map<string, string[]>()
+
 function nameReadingKeys(name: string): string[] {
+const cached = nameReadingKeysCache.get(name)
+if (cached) return cached
 const words = name.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
 // 数字だけの単語（Love 66 の 66 等）はそのまま読みとして扱う
 const perWord = words.map((w) =>
-/^\d+$/.test(w) ? [w] : (WORD_READINGS[w]?? []).map(normalizeSearch))
+/^\d+$/.test(w) ? [w] : (WORD_READINGS_NORM.get(w) ?? []))
 const keys = new Set<string>()
 for (const list of perWord) for (const r of list) keys.add(r)
 // 全単語に読みがある場合は連結形も（レモンミント のような複合入力用）
@@ -681,7 +711,9 @@ combos = combos.flatMap((c) => list.map((r) => c + r)).slice(0, 16)
 }
 for (const c of combos) keys.add(c)
 }
-return [...keys]
+const result = [...keys]
+nameReadingKeysCache.set(name, result)
+return result
 }
 
 interface SearchKeys { english: string[]; japanese: string[]}
@@ -691,28 +723,32 @@ function searchKeys(brand: string, name: string): SearchKeys {
 const cacheKey = `${brand}\n${name}`
 let hit = keysCache.get(cacheKey)
 if (hit) return hit
-const english = [normalizeSearch(name), normalizeSearch(`${brand} ${name}`), normalizeSearch(brand)]
+const normName = normalizeSearch(name)
+const normBrand = normalizeSearch(brand)
+const readings = brandReadings(brand)
+const nameKeys = nameReadingKeys(name)
+const english = [normName, normBrand + normName, normBrand]
 // ブランドの別表記（Layalina Ya Layl ⇔ Golden Layalina）でも当たるようにする
 for (const alias of relatedBrandNames(brand)) {
-english.push(alias, alias + normalizeSearch(name))
+english.push(alias, alias + normName)
 }
 const japanese = new Set<string>()
-for (const r of brandReadings(brand)) {
-japanese.add(r)
-for (const nk of nameReadingKeys(name)) japanese.add(r + nk)
-}
-for (const nk of nameReadingKeys(name)) japanese.add(nk)
-const normName = normalizeSearch(name)
-for (const [phrase, readings] of PHRASE_ALIASES) {
-if (!normName.includes(phrase)) continue
 for (const r of readings) {
-japanese.add(normalizeSearch(r))
-for (const br of brandReadings(brand)) japanese.add(br + normalizeSearch(r))
+japanese.add(r)
+for (const nk of nameKeys) japanese.add(r + nk)
+}
+for (const nk of nameKeys) japanese.add(nk)
+for (const [phrase, phraseReadings] of PHRASE_ALIASES) {
+if (!normName.includes(phrase)) continue
+for (const r of phraseReadings) {
+const normalized = normalizeSearch(r)
+japanese.add(normalized)
+for (const br of readings) japanese.add(br + normalized)
 }
 }
 // 日本語名そのもの（旬 SHUN 等）もキーにする
-japanese.add(normalizeSearch(name))
-japanese.add(normalizeSearch(brand))
+japanese.add(normName)
+japanese.add(normBrand)
 hit = { english, japanese: [...japanese].filter(Boolean)}
 keysCache.set(cacheKey, hit)
 return hit
@@ -813,14 +849,15 @@ return compoundSegmentsMatch(cached, brand, name)
 const segments: string[] = []
 let rest = q
 while (rest.length > 0) {
-const found = READINGS_BY_LENGTH.find((r) => rest.startsWith(r))
+const candidates = READINGS_BY_FIRST_CHAR.get(rest[0]) ?? []
+const found = candidates.find((r) => rest.startsWith(r))
 if (found) {
 segments.push(found)
 rest = rest.slice(found.length)
 continue
 }
 // 末尾の部分入力（例: レモンミン の「ミン」）
-const partial = READINGS_BY_LENGTH.find((r) => r.startsWith(rest) && rest.length >= 2)
+const partial = candidates.find((r) => r.startsWith(rest) && rest.length >= 2)
 if (partial && segments.length > 0) {
 segments.push(partial)
 rest = ''
@@ -834,13 +871,22 @@ segmentCache.set(q, segments)
 return compoundSegmentsMatch(segments, brand, name)
 }
 
+const compoundTargetCache = new Map<string, { wordReadings: string[]; brandKeys: string[] }>()
+
 function compoundSegmentsMatch(segments: string[], brand: string, name: string): boolean {
+const cacheKey = `${brand}\n${name}`
+let target = compoundTargetCache.get(cacheKey)
+if (!target) {
 const words = name.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
-const wordReadings = words.flatMap((w) => (WORD_READINGS[w]?? []).map(normalizeSearch))
-const brandKeys = brandReadings(brand)
+target = {
+wordReadings: words.flatMap((w) => WORD_READINGS_NORM.get(w) ?? []),
+brandKeys: brandReadings(brand),
+}
+compoundTargetCache.set(cacheKey, target)
+}
 return segments.every((seg) =>
-wordReadings.some((r) => r.includes(seg) || seg.includes(r)) ||
-brandKeys.some((r) => r.includes(seg)))
+target.wordReadings.some((r) => r.includes(seg) || seg.includes(r)) ||
+target.brandKeys.some((r) => r.includes(seg)))
 }
 
 // 一致の強さ。小さいほど上位。Infinity は不一致。
@@ -853,7 +899,8 @@ if (english.some((k) => k.startsWith(q))) return 0
 if (english.some((k) => k.includes(q))) return 1
 if (japanese.some((k) => k.startsWith(q))) return 2
 if (japanese.some((k) => k.includes(q))) return 3
-if (compoundMatch(q, brand, name)) return 4
+// 複合一致はカタカナ読み同士の分割で判定するので、それ以外では試さない
+if (/^[ァ-ヶ]+$/.test(q) && compoundMatch(q, brand, name)) return 4
 return Infinity
 }
 
@@ -862,17 +909,29 @@ return flavorSearchRank(query, brand, name)!== Infinity
 }
 
 // ブランド単体の一致（登録フォームのブランド候補用）
+// 一括登録のカタログ照合では同じブランドを銘柄数ぶん繰り返し判定するため、
+// 検索語×ブランドの結果を覚えておく。
+const brandSearchRankCache = new Map<string, number>()
+
 export function brandSearchRank(query: string, brand: string): number {
 const q = normalizeSearch(query)
 if (!q) return 0
+const cacheKey = `${q}\n${brand}`
+const cached = brandSearchRankCache.get(cacheKey)
+if (cached !== undefined) return cached
 const english = normalizeSearch(brand)
 const aliases = relatedBrandNames(brand)
-if (english.startsWith(q) || aliases.some((a) => a === q)) return 0
-if (english.includes(q) || aliases.some((a) => a.startsWith(q) || a.includes(q))) return 1
+let rank = Infinity
+if (english.startsWith(q) || aliases.some((a) => a === q)) rank = 0
+else if (english.includes(q) || aliases.some((a) => a.startsWith(q) || a.includes(q))) rank = 1
+else {
 const readings = brandReadings(brand)
-if (readings.some((r) => r.startsWith(q))) return 2
-if (readings.some((r) => r.includes(q))) return 3
-return Infinity
+if (readings.some((r) => r.startsWith(q))) rank = 2
+else if (readings.some((r) => r.includes(q))) rank = 3
+}
+if (brandSearchRankCache.size >= 4096) brandSearchRankCache.clear()
+brandSearchRankCache.set(cacheKey, rank)
+return rank
 }
 
 export const SEARCH_DICT_STATS = {
