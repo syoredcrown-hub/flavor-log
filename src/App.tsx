@@ -103,6 +103,68 @@ function restoreTo(f: Flavor, grams: number): Flavor {
   return { ...f, containers, updatedAt: Date.now() }
 }
 
+// 未開封を1箱開ける。風袋登録用に用意した残量0の開封中容器がある場合は、
+// 未開封箱を別容器として増やさず、その空容器へ中身を入れる。
+// 風袋なしの空容器しかない場合も、同じく空容器を再利用する。
+// replace=true のときは、開けた分以外の開封中残量を0にする（従来の「入れ替える」）。
+function openUnopenedBox(f: Flavor, gramsEach?: number, replace = false): Flavor {
+  const boxIndex = f.containers.findIndex((c) =>
+    !c.opened && (gramsEach == null || c.gramsEach === gramsEach))
+  if (boxIndex === -1) return f
+  const box = f.containers[boxIndex]
+  const emptyContainer =
+    f.containers.find((c) => c.opened && c.remaining <= 0 && c.tareGrams != null) ??
+    f.containers.find((c) => c.opened && c.remaining <= 0)
+
+  const containers = f.containers.flatMap((c, i) => {
+    if (i === boxIndex) {
+      // 空容器へ移す場合は未開封箱の行自体を消し、総量を二重に数えない。
+      return emptyContainer
+        ? []
+        : [{ ...c, opened: true, remaining: c.gramsEach }]
+    }
+    if (emptyContainer && c.id === emptyContainer.id) {
+      return [{
+        ...c,
+        gramsEach: box.gramsEach,
+        remaining: box.gramsEach,
+        opened: true,
+      }]
+    }
+    if (replace && c.opened) return [{ ...c, remaining: 0 }]
+    return [c]
+  })
+  return { ...f, containers, updatedAt: Date.now() }
+}
+
+// 旧不具合で「残量のある風袋なし容器」と「残量0・風袋あり容器」に
+// 分かれてしまった状態。開封中容器がこの2つだけのときだけ安全にまとめられる。
+function splitTareContainers(f: Flavor) {
+  const opened = f.containers.filter((c) => c.opened)
+  if (opened.length !== 2) return null
+  const emptyTare = opened.find((c) => c.remaining <= 0 && c.tareGrams != null)
+  const filledNoTare = opened.find((c) => c.remaining > 0 && c.tareGrams == null)
+  return emptyTare && filledNoTare ? { emptyTare, filledNoTare } : null
+}
+
+// 分かれた容器を1つにまとめる。残量・未開封・記録は変えず、
+// 残量のある容器へ風袋を引き継いで、空容器の行だけを消す。
+function mergeSplitTareContainer(f: Flavor): Flavor {
+  const split = splitTareContainers(f)
+  if (!split) return f
+  return {
+    ...f,
+    updatedAt: Date.now(),
+    containers: f.containers.flatMap((c) => {
+      if (c.id === split.emptyTare.id) return []
+      if (c.id === split.filledNoTare.id) {
+        return [{ ...c, tareGrams: split.emptyTare.tareGrams }]
+      }
+      return [c]
+    }),
+  }
+}
+
 // 状態の整合を取る共通処理。どの操作（記録・残量変更・音声・取り込み等）で
 // 残量が変わっても、使い切り終了予定の扱いがぶれないようにする。
 // - 使い切り予定で総量（開封中＋未開封）が0になったら、容器ごと終了済みにする
@@ -2081,7 +2143,7 @@ function VoiceStockSheet({ state, update, onClose }: {
   const openedContainers = selected?.containers.filter((c) => c.opened) ?? []
   const targetContainer =
     openedContainers.find((c) => c.id === containerId) ??
-    [...openedContainers].sort((a, b) => b.remaining - a.remaining)[0] ??
+    defaultOpenedContainer(selected ?? undefined) ??
     null
   const currentRemaining = selected
     ? (targetContainer ? targetContainer.remaining : openedRemaining(selected))
@@ -3319,7 +3381,8 @@ function FlavorForm({ title, initial, onClose, onSave }: {
       : Math.max(0, Number(remaining) || 0)
     const tareGrams = !tareDisabled && hasTare ? round1(tareValue) : undefined
     const containers: Flavor['containers'] = []
-    if (rem > 0 || !initial) {
+    // 残量0でも風袋がある場合は、次に未開封を開ける容器として残す。
+    if (rem > 0 || !initial || tareGrams != null) {
       containers.push({
         id: uid(), gramsEach: Math.max(rem, 50), remaining: rem, opened: true,
         ...(tareGrams != null ? { tareGrams } : {}),
@@ -3579,6 +3642,7 @@ function FlavorDetail({ flavor, state, update, canSendStats, onBack }: {
   const [editingSession, setEditingSession] = useState<Session | null>(null)
   const remaining = openedRemaining(flavor)
   const summary = unopenedSummary(flavor)
+  const splitTare = splitTareContainers(flavor)
   const history = state.history.filter((h) => h.flavorId === flavor.id).slice(-8).reverse()
   // このフレーバーを使った記録（新しい順に最大5件）
   const recentUses = state.sessions
@@ -3642,6 +3706,28 @@ function FlavorDetail({ flavor, state, update, canSendStats, onBack }: {
           </div>
         )}
       </div>
+
+      {splitTare && (
+        <div className="repair-card">
+          <p className="repair-title">容器が分かれています</p>
+          <p className="muted">
+            残り{fmtNum(splitTare.filledNoTare.remaining)}gの容器と、
+            風袋{fmtNum(splitTare.emptyTare.tareGrams ?? 0)}gの空容器に分かれています。
+            まとめると、容器込みで量った値から残量を計算できるようになります。
+            残量・未開封・記録は変わりません。
+          </p>
+          <button
+            className="primary-btn small"
+            onClick={() => patch(
+              (f) => mergeSplitTareContainer(f),
+              '容器をまとめました',
+              true,
+            )}
+          >
+            風袋のある容器にまとめる
+          </button>
+        </div>
+      )}
 
       <button className="primary-btn big" onClick={() => setModal('remaining')}>残量を変更</button>
       <div className="row-gap">
@@ -3745,17 +3831,19 @@ function FlavorDetail({ flavor, state, update, canSendStats, onBack }: {
       {modal === 'open' && (
         <OpenBoxSheet flavor={flavor} onClose={() => setModal(null)}
           onOpen={(gramsEach, mode) => {
-            patch((f) => {
-              const idx = f.containers.findIndex((c) => !c.opened && c.gramsEach === gramsEach)
-              if (idx === -1) return f
-              let containers = f.containers.map((c, i) =>
-                i === idx ? { ...c, opened: true, remaining: c.gramsEach } : c)
-              if (mode === 'replace') {
-                containers = containers.map((c, i) =>
-                  c.opened && i !== idx ? { ...c, remaining: 0 } : c)
-              }
-              return { ...f, containers, updatedAt: Date.now() }
-            }, `${gramsEach}g の箱を開けました`, true)
+            const discarded = mode === 'replace' ? openedRemaining(flavor) : 0
+            update((s) => ({
+              ...s,
+              flavors: s.flavors.map((f) => f.id === flavor.id
+                ? openUnopenedBox(f, gramsEach, mode === 'replace')
+                : f),
+              history: discarded > 0
+                ? [...s.history, {
+                    id: uid(), flavorId: flavor.id, at: Date.now(),
+                    delta: -discarded, reason: '未開封を開けて入れ替えた',
+                  }]
+                : s.history,
+            }), `${gramsEach}g の箱を開けました`, true)
             setModal(null)
           }} />
       )}
@@ -3788,8 +3876,8 @@ function FlavorDetail({ flavor, state, update, canSendStats, onBack }: {
           template={editingSession}
           isEdit
           onClose={() => setEditingSession(null)}
-          onSave={(draft, deduct, adjustments) => {
-            applySessionSave(update, draft, editingSession, deduct, adjustments)
+          onSave={(draft, deduct, adjustments, openShortages) => {
+            applySessionSave(update, draft, editingSession, deduct, adjustments, openShortages)
             if (canSendStats && state.settings.statsOptIn) {
               void insertStatsEvents(draft).catch(() => { /* 集計送信の失敗は無視 */ })
             }
@@ -3807,8 +3895,9 @@ function RemainingSheet({ flavor, onClose, onSave, onSaveTare }: {
   onSaveTare: (containerId: string, tareGrams: number | undefined) => void
 }) {
   const opened = flavor.containers.filter((c) => c.opened)
-  const [containerId, setContainerId] = useState<string | undefined>(opened[0]?.id)
-  const target = opened.find((c) => c.id === containerId) ?? opened[0]
+  const [containerId, setContainerId] = useState<string | undefined>(
+    defaultOpenedContainer(flavor)?.id)
+  const target = opened.find((c) => c.id === containerId) ?? defaultOpenedContainer(flavor)
   const current = target ? target.remaining : 0
   const tare = target?.tareGrams
   const [mode, setMode] = useState<'direct' | 'delta'>('direct')
@@ -3963,6 +4052,8 @@ function OpenBoxSheet({ flavor, onClose, onOpen }: {
   const [size, setSize] = useState(summary[0]?.gramsEach ?? 0)
   const [mode, setMode] = useState<'combine' | 'replace'>('combine')
   const remaining = openedRemaining(flavor)
+  const emptyTare = flavor.containers.find((c) =>
+    c.opened && c.remaining <= 0 && c.tareGrams != null)
   return (
     <Sheet title="未開封を開ける" onClose={onClose}>
       <label className="field-label">開けるサイズ</label>
@@ -3972,6 +4063,11 @@ function OpenBoxSheet({ flavor, onClose, onOpen }: {
             onClick={() => setSize(u.gramsEach)}>{u.gramsEach}g（{u.count}箱）</button>
         ))}
       </div>
+      {emptyTare && (
+        <p className="muted">
+          風袋{fmtNum(emptyTare.tareGrams ?? 0)}gを登録した空の容器に入れます。
+        </p>
+      )}
       {remaining > 0 && (
         <>
           <label className="field-label">開封中の残り {remaining}g はどうしますか</label>
@@ -4436,13 +4532,19 @@ interface RemainingAdjustment {
 
 const RECORD_MODE_KEY = 'flavor-log-record-input-mode'
 
-// 複数容器あるときの既定の対象は、残量の多い開封中容器
+// 複数容器あるときの既定の対象は、残量の多い開封中容器。
+// 残量が同じなら、容器込みで量れる風袋登録済みの容器を優先する。
 function defaultOpenedContainer(f: Flavor | undefined) {
   if (!f) return undefined
   return f.containers
     .filter((c) => c.opened)
-    .reduce<typeof f.containers[number] | undefined>(
-      (best, c) => (!best || c.remaining > best.remaining ? c : best), undefined)
+    .reduce<typeof f.containers[number] | undefined>((best, c) => {
+      if (!best || c.remaining > best.remaining) return c
+      if (c.remaining === best.remaining && c.tareGrams != null && best.tareGrams == null) {
+        return c
+      }
+      return best
+    }, undefined)
 }
 
 // 小数第1位まで表示し、整数なら小数点を省く（7.5 / 50）
@@ -4452,7 +4554,7 @@ const fmtNum = (n: number) => String(round1(n))
 // 記録タブとフレーバー詳細の両方から使う。
 function applySessionSave(
   update: Update, draft: Session, original: Session | null, deduct: boolean,
-  adjustments?: RemainingAdjustment[],
+  adjustments?: RemainingAdjustment[], openShortages = false,
 ) {
   update((s) => {
     let flavors = s.flavors
@@ -4488,6 +4590,24 @@ function applySessionSave(
           flavors = flavors.map((f) => f.id === item.flavorId ? restoreTo(f, item.grams) : f)
           net.set(item.flavorId, round1((net.get(item.flavorId) ?? 0) + item.grams))
         }
+      }
+      if (deduct && openShortages) {
+        // 不足分を開ける処理も記録保存と同じ更新に入れ、取り消しで両方戻るようにする。
+        const needs = new Map<string, number>()
+        for (const item of draft.items) {
+          needs.set(item.flavorId, round1((needs.get(item.flavorId) ?? 0) + item.grams))
+        }
+        flavors = flavors.map((f) => {
+          const need = needs.get(f.id)
+          if (need == null) return f
+          let next = f
+          while (openedRemaining(next) < need && unopenedBoxes(next).length > 0) {
+            const openedNext = openUnopenedBox(next)
+            if (openedNext === next) break
+            next = openedNext
+          }
+          return next
+        })
       }
       if (deduct) {
         for (const item of draft.items) {
@@ -4541,9 +4661,9 @@ function RecordTab({ state, update, sort, setSort, canSendStats }: {
 
   const saveSession = (
     draft: Session, original: Session | null, deduct: boolean,
-    adjustments?: RemainingAdjustment[],
+    adjustments?: RemainingAdjustment[], openShortages = false,
   ) => {
-    applySessionSave(update, draft, original, deduct, adjustments)
+    applySessionSave(update, draft, original, deduct, adjustments, openShortages)
     // 匿名集計に協力ONのときだけ、フレーバー名・ブランド・使用量・評価を送る。
     // デモモード・未ログイン時は送らない。失敗しても記録自体には影響させない。
     // 編集・削除との整合は取らず、ログとして蓄積する（人気集計の下準備）。
@@ -4668,7 +4788,8 @@ function RecordTab({ state, update, sort, setSort, canSendStats }: {
           template={editing ?? creating}
           isEdit={Boolean(editing)}
           onClose={() => { setShowForm(false); setEditing(null); setCreating(null) }}
-          onSave={(draft, deduct, adjustments) => saveSession(draft, editing, deduct, adjustments)}
+          onSave={(draft, deduct, adjustments, openShortages) =>
+            saveSession(draft, editing, deduct, adjustments, openShortages)}
         />
       )}
     </section>
@@ -4811,7 +4932,10 @@ function FlavorPickerSheet({ flavors, addedIds, onClose, onPick }: {
 function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
   state: AppState; update: Update; template: Session | null; isEdit: boolean
   onClose: () => void
-  onSave: (draft: Session, deduct: boolean, adjustments?: RemainingAdjustment[]) => void
+  onSave: (
+    draft: Session, deduct: boolean, adjustments?: RemainingAdjustment[],
+    openShortages?: boolean,
+  ) => void
 }) {
   const [items, setItems] = useState<DraftItem[]>(
     template?.items.map((i) => ({ flavorId: i.flavorId, grams: i.grams })) ?? [])
@@ -4843,7 +4967,12 @@ function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
   const rows = items.map((item) => {
     const flavor = state.flavors.find((x) => x.id === item.flavorId)
     const opened = flavor?.containers.filter((c) => c.opened) ?? []
-    const target = opened.find((c) => c.id === item.containerId) ?? defaultOpenedContainer(flavor)
+    const selected = opened.find((c) => c.id === item.containerId)
+    const fallback = defaultOpenedContainer(flavor)
+    // 以前の選択が残量0の容器を指していても、残量のある容器を既定にする。
+    const target = selected && (selected.remaining > 0 || !fallback || fallback.remaining <= 0)
+      ? selected
+      : fallback
     const tare = target?.tareGrams
     const text = item.remainingText ?? ''
     const measured = text.trim() === '' ? NaN : Number(text)
@@ -4887,7 +5016,7 @@ function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
     setItems(items.map((i) => ({ ...i, grams: round1((i.grams / total) * target) })))
   }
 
-  const doSave = (deduct: boolean) => {
+  const doSave = (deduct: boolean, openShortages = false) => {
     // 使った量0の行（残りモードで残量が変わらなかったもの）は記録に含めない
     const saveItems = effectiveItems.filter((i) => i.grams > 0)
     const saveTotal = round1(saveItems.reduce((s, i) => s + i.grams, 0))
@@ -4911,7 +5040,7 @@ function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
           grams: round1(i.grams),
         }
       }),
-    }, deduct, adjustments)
+    }, deduct, adjustments, openShortages)
   }
 
   const handleSave = () => {
@@ -4920,25 +5049,8 @@ function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
   }
 
   const openShortageBoxes = () => {
-    // 不足分をまかなえる未開封を開けてから保存
-    update((s) => ({
-      ...s,
-      flavors: s.flavors.map((f) => {
-        const sh = shortages.find((x) => x.flavor?.id === f.id)
-        if (!sh) return f
-        let containers = [...f.containers]
-        let have = openedRemaining(f)
-        for (let i = 0; i < containers.length && have < sh.need; i++) {
-          if (!containers[i].opened) {
-            containers[i] = { ...containers[i], opened: true, remaining: containers[i].gramsEach }
-            have = round1(have + containers[i].gramsEach)
-          }
-        }
-        return { ...f, containers }
-      }),
-    }))
-    // 開封後の在庫で引くため、少し待ってから保存（状態反映後）
-    setTimeout(() => doSave(true), 50)
+    // 不足分の開封も記録保存と同じ更新で行う（取り消しで開封前へ戻る）。
+    doSave(true, true)
   }
 
   return (
@@ -4981,18 +5093,24 @@ function SessionForm({ state, update, template, isEdit, onClose, onSave }: {
                 )}
                 {removeBtn}
               </div>
-              {opened.length > 1 && (
-                <div className="chip-row mix-container-chips">
-                  {opened.map((c, i) => (
-                    <button key={c.id} type="button"
-                      className={target?.id === c.id ? 'chip on' : 'chip'}
-                      onClick={() => setItems(items.map((x, j) => j === idx
-                        ? { ...x, containerId: c.id, remainingText: '' } : x))}>
-                      容器{i + 1}（残り{fmtNum(c.remaining)}g）
-                    </button>
-                  ))}
-                </div>
-              )}
+              {(() => {
+                // 残量のある容器があるときは、空容器を記録対象として選ばせない。
+                const selectable = opened
+                  .map((c, i) => ({ c, i }))
+                  .filter(({ c }) => c.remaining > 0 || !opened.some((x) => x.remaining > 0))
+                return selectable.length > 1 ? (
+                  <div className="chip-row mix-container-chips">
+                    {selectable.map(({ c, i }) => (
+                      <button key={c.id} type="button"
+                        className={target?.id === c.id ? 'chip on' : 'chip'}
+                        onClick={() => setItems(items.map((x, j) => j === idx
+                          ? { ...x, containerId: c.id, remainingText: '' } : x))}>
+                        容器{i + 1}（残り{fmtNum(c.remaining)}g）
+                      </button>
+                    ))}
+                  </div>
+                ) : null
+              })()}
               {target ? (
                 <>
                   <div className="muted">
